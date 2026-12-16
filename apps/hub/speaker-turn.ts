@@ -41,7 +41,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
-import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
+import { asConnectorCall, claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -122,14 +122,20 @@ export type MacCommandDone = { actions: MacAction[]; missing?: string[]; carried
  */
 const TOOL_SETS = new Map(
   [true, false].flatMap((bridges) =>
-    [true, false].map((system) => [
-      `${bridges}/${system}`,
-      Object.freeze(HUB_TOOLS.filter((tool) => (bridges || !MAC_TOOL_NAMES.includes(tool.name)) && (system || !SYSTEM_TOOL_NAMES.includes(tool.name)))),
-    ] as const),
+    [true, false].flatMap((system) =>
+      [true, false].map((lifeos) => [
+        `${bridges}/${system}/${lifeos}`,
+        Object.freeze([
+          ...HUB_TOOLS.filter((tool) => (bridges || !MAC_TOOL_NAMES.includes(tool.name)) && (system || !SYSTEM_TOOL_NAMES.includes(tool.name))),
+          // LifeOS's add with its real fields, last, while LifeOS can take changes (tools.ts `LIFEOS_ADD_TOOL`).
+          ...(lifeos ? [LIFEOS_ADD_TOOL] : []),
+        ]),
+      ] as const),
+    ),
   ),
 );
-export function toolsFor(bridges: boolean, systemControls: boolean) {
-  return TOOL_SETS.get(`${bridges}/${systemControls}`)!;
+export function toolsFor(bridges: boolean, systemControls: boolean, lifeosAdds = false) {
+  return TOOL_SETS.get(`${bridges}/${systemControls}/${lifeosAdds}`)!;
 }
 
 /** "turned the volume down: now 40%", "checked what's playing: Spotify, …": a sound, screen or music action with what the Mac said of it. */
@@ -358,7 +364,7 @@ const LOOKUP_NOTE =
  * was ever changed).
  */
 const CHANGE_NOTE =
-  "[context] Nothing was queued or changed: no connector call in this reply did it, so what you said about a change isn't so. Only connector_invoke takes a change; the hub reads it back and asks for their yes itself. Call connector_invoke now for what they asked (an event by its title and day; no id needed); don't say anything before the call.";
+  "[context] Nothing was queued or changed: no connector call in this reply did it, so what you said about a change isn't so. Only connector_invoke (or lifeos_add_event) takes a change; the hub reads it back and asks for their yes itself. Call connector_invoke now for what they asked (an event by its title and day; no id needed); don't say anything before the call.";
 /** Her tool log's name for the hub's own run of a yes. */
 const HUB_CONFIRM = "connector_confirm (hub)";
 /** Said after her words when a change she claimed had nothing behind it. */
@@ -988,6 +994,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** Off in Settings, and they asked for something on their Mac: she says where to turn it on. */
     const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
     const systemControls = input.systemControls !== false;
+    /** LifeOS is on and may take changes: its add tool is in her list. */
+    const lifeosAdds = lifeosAddsOn(db.connectors);
     /** A plain sound, screen or music command, with that switch off: she says where to turn it on. */
     const systemOffAsked = !systemControls && onMac && (parseMacCommands(content, [], { system: true }).length > 0 || asksSystemNow(content));
     /** About the sound, the screen, the music or Do Not Disturb, in the Mac app, and the hub read no command: hers to do. */
@@ -1227,7 +1235,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Only a reply carrying a picture is called off when they hang up: the picture mustn't arrive after they cancelled.
       // Any reply is called off when they interrupt it (interrupt.ts).
       signal: lookImage && input.signal ? (input.cancel ? AbortSignal.any([input.signal, input.cancel]) : input.signal) : input.cancel,
-      tools: toolsFor(bridges, systemControls),
+      tools: toolsFor(bridges, systemControls, lifeosAdds),
       // A yes to what she offered may carry her draft into a tool call: the full cap.
       maxTokens: replyTokenCap(shape, content, { consent: answerToProposal(content) === "yes" || correctionConsent(content, prior) > 0 || offered(prior.lastReply) }),
       forceToolFirst: forceToolFirst && !retry,
@@ -1237,7 +1245,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const sentBefore: number[] = [];
         // Each call starts in order (the Mac counts its actions as they're sent); a connector read is awaited.
         const results = await Promise.all(
-          calls.map((call) => {
+          // LifeOS's own add tool is a connector_invoke call underneath: every label, check and log sees it as one.
+          calls.map(asConnectorCall).map((call) => {
             sentBefore.push(sentToMac.length);
             // The pill says what she's doing before it runs ("Checking your calendar…").
             input.status?.say(speaker.id, labelForTool(call.name, call.input, (id, action) => db.connectors.about(id, action)), toolTag(call.name, call.input));

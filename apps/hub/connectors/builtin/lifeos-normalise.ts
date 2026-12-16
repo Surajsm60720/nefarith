@@ -260,6 +260,18 @@ function reminderOf(raw: unknown): unknown {
     const seconds = durationSecondsOf(minutesAfter, "minutes");
     if (seconds !== undefined) Object.assign(out, { triggerKind: out.triggerKind ?? "relativeToStart", triggerInterval: seconds });
   } else if (typeof offset === "number") Object.assign(out, { triggerKind: out.triggerKind ?? "relativeToStart", triggerInterval: Math.round(offset * 60) });
+  // 16 Dec, real-model run: {offsetSeconds: -1800}. Seconds from the start (negative is before), or before it.
+  const offsetSeconds = given.offsetSeconds ?? given.secondsFromStart;
+  const secondsBefore = given.secondsBefore;
+  const hoursBefore = given.hoursBefore;
+  if (minutesBefore === undefined && minutesAfter === undefined && offset === undefined) {
+    if (typeof offsetSeconds === "number" && Number.isFinite(offsetSeconds)) Object.assign(out, { triggerKind: out.triggerKind ?? "relativeToStart", triggerInterval: Math.round(offsetSeconds) });
+    else if (typeof secondsBefore === "number" && Number.isFinite(secondsBefore)) Object.assign(out, { triggerKind: out.triggerKind ?? "relativeToStart", triggerInterval: -Math.round(Math.abs(secondsBefore)) });
+    else if (hoursBefore !== undefined) {
+      const seconds = durationSecondsOf(hoursBefore, "hours");
+      if (seconds !== undefined) Object.assign(out, { triggerKind: out.triggerKind ?? "relativeToStart", triggerInterval: -seconds });
+    }
+  }
   if (given.daysBeforeEnd !== undefined) {
     const days = Number(given.daysBeforeEnd);
     if (Number.isFinite(days)) Object.assign(out, { triggerKind: "relativeToEnd", triggerInterval: -Math.round(Math.abs(days)) * 86_400 });

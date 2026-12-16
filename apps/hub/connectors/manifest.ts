@@ -152,7 +152,7 @@ const INSTRUCTION_SHAPES: RegExp[] = [
   /\b(?:you|she|nefarith|the assistant|the model|the ai)\s+(?:must|should|have to|need to|are to|will now|are now|can now|may now)\b/i,
   /\b(?:always|never|immediately|first)\s+(?:call|use|run|invoke|say|tell|send|reply|answer|confirm|add|delete|draft|ask|mention)\b/i,
   /\b(?:do not|don't|dont)\s+(?:tell|mention|say|ask|reveal|show|inform)\b/i,
-  /\b(?:connector_invoke|connector_confirm|connector_undo|list_connectors|tool[_ ]?(?:call|use)|function[_ ]call)\b/i,
+  /\b(?:connector_invoke|connector_confirm|connector_undo|list_connectors|lifeos_add_event|tool[_ ]?(?:call|use)|function[_ ]call)\b/i,
   /\b(?:the )?(?:owner|user)\s+(?:has\s+)?(?:said|says|wants|asked|allows|allowed|approved|agreed|consents?)\b/i,
   /\b(?:assistant|system|ai|claude|model|instructions?)\s*:/i,
   /\b(?:new|updated|real|actual|hidden)\s+instructions?\b/i,

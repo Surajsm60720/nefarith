@@ -151,3 +151,48 @@ describe("one question at a time", () => {
     for (const text of ["what's in LifeOS today?", "what's my pity?", "add milk to the shopping list", "did LifeOS get my event?"]) assert.equal(startsLifeosAdd(text), false, text);
   });
 });
+
+describe("16 Dec, a real-model run: the params she guessed", () => {
+  // The connector log's rows 209, 210, 216, 219 and 223: every one failed on a key, and she narrated the retry.
+  const base = { title: "Lantern Rite", category: "game" };
+  it("takes each guess as the field it meant", () => {
+    const parse = (params: Record<string, unknown>) => addEventInput.parse(params);
+    assert.deepEqual(parse({ ...base, game: "Genshin Impact", type: "bannerWindow", date: "2026-12-17", oneOff: true }), { ...base, subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null });
+    assert.deepEqual(parse({ ...base, game: "Honkai Star Rail", gameEventType: "bannerWindow", date: "2026-12-19", oneOff: true, reminder: false }), {
+      ...base,
+      subCategory: "Honkai Star Rail",
+      eventType: "bannerWindow",
+      start: "2026-12-19",
+      recurrence: null,
+      notifications: [],
+    });
+    assert.deepEqual(parse({ title: "海灯祭", date: "2026-12-17", category: "game", game: "Genshin Impact", type: "bannerWindow", recurring: false, notify: false }), {
+      title: "海灯祭",
+      category: "game",
+      subCategory: "Genshin Impact",
+      eventType: "bannerWindow",
+      start: "2026-12-17",
+      recurrence: null,
+      notifications: [],
+    });
+    assert.deepEqual(parse({ ...base, game: "Genshin Impact", gameEventType: "bannerWindow", date: "2026-12-17", recurrence: "none", reminder: "30 minutes before" }), {
+      ...base,
+      subCategory: "Genshin Impact",
+      eventType: "bannerWindow",
+      start: "2026-12-17",
+      recurrence: null,
+      notifications: [{ triggerKind: "relativeToStart", triggerInterval: -1800 }],
+    });
+    assert.deepEqual(parse({ ...base, subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17T00:00:00", isAllDay: true, recurrence: null, notifications: [{ offsetSeconds: -1800 }] }).notifications, [
+      { triggerKind: "relativeToStart", triggerInterval: -1800 },
+    ]);
+  });
+
+  it("reads a bare yes to a repeat or a reminder as not yet said, and a time beside a day as one start", () => {
+    const parsed = addEventInput.parse({ ...base, subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", time: "18:00", recurring: true, reminder: true });
+    assert.equal(parsed.start, "2026-12-17T18:00");
+    assert.equal(parsed.recurrence, undefined);
+    assert.equal(parsed.notifications, undefined);
+    assert.deepEqual(addEventInput.parse({ ...base, game: "wuwa", eventType: "livestream", startDate: "2026-12-20", all_day: true }), { ...base, subCategory: "wuwa", eventType: "livestream", start: "2026-12-20", isAllDay: true });
+  });
+});

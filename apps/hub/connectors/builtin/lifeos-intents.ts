@@ -109,9 +109,36 @@ function shapeInput(raw: unknown, ctx: z.RefinementCtx): unknown {
   };
   move("name", "title");
   move("game", "subCategory");
+  move("subcategory", "subCategory");
+  move("sub_category", "subCategory");
   move("type", "eventType");
+  // 16 Dec, real-model run: "gameEventType" (twice), beside "game" and "date".
+  for (const alias of ["gameEventType", "game_event_type", "event_type", "eventtype", "eventKind"]) move(alias, "eventType");
   move("allDay", "isAllDay");
   move("allday", "isAllDay");
+  move("all_day", "isAllDay");
+  move("isAllday", "isAllDay");
+  for (const alias of ["day", "startDate", "start_date", "startDay"]) {
+    const value = out[alias];
+    if (!("date" in out) && typeof value === "string" && isDay(value.trim())) move(alias, "date");
+  }
+  move("place", "location");
+  // A yes/no she sends for "does it repeat?" and "a reminder?" (16 Dec: `oneOff: true`, `recurring: false`,
+  // `notify: false`, `reminder: false`): a no is the answer "none"; a bare yes says nothing yet (the hub asks when).
+  const said = (keys: readonly string[]) => {
+    for (const key of keys) {
+      if (!(key in out) || typeof out[key] !== "boolean") continue;
+      const value = out[key] as boolean;
+      delete out[key];
+      return value;
+    }
+    return undefined;
+  };
+  const oneOff = said(["oneOff", "one_off", "isOneOff", "oneoff", "single", "once"]);
+  const repeats = said(["recurring", "repeats", "repeat", "isRecurring", "recurrence"]);
+  if (out.recurrence === undefined && (oneOff === true || repeats === false)) out.recurrence = null;
+  const reminds = said(["notify", "remind", "reminder", "reminders", "notification", "notifications", "alert", "alerts", "hasReminder", "wantsReminder"]);
+  if (out.notifications === undefined && reminds === false) out.notifications = [];
   move("description", "notes");
   move("note", "notes");
   move("repeat", "recurrence");
@@ -147,6 +174,11 @@ function shapeInput(raw: unknown, ctx: z.RefinementCtx): unknown {
     else if (clockOf(out.start)) out.start = `${date}T${clockOf(out.start)}`;
     if (clockOf(out.end)) out.end = `${date}T${clockOf(out.end)}`;
     delete out.date;
+  }
+  // A clock time beside a start that's only a day ("start": "2026-12-17", "time": "18:00").
+  if (typeof out.start === "string" && isDay(out.start.trim()) && typeof out.time === "string" && clockText(out.time)) {
+    out.start = `${out.start.trim()}T${clockText(out.time)}`;
+    delete out.time;
   }
   // Times in the one form the checks read ("2026-12-09 6pm" → "2026-12-09T18:00").
   if (out.start !== undefined) out.start = timeTextOf(out.start);

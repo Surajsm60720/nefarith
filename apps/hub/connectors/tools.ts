@@ -7,7 +7,8 @@ import type { ChangeKind } from "./types.ts";
 /**
  * Her four connector tools. They sit in HUB_TOOLS once, after the app tools,
  * and never change with what's on: a new connector adds no tool, so the
- * cached prefix holds.
+ * cached prefix holds. LifeOS's add has a fifth (`LIFEOS_ADD_TOOL`), added
+ * at the end of the list while LifeOS can take changes.
  */
 
 const CONNECTOR_TOOL_NAMES = ["list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
@@ -55,8 +56,95 @@ export const CONNECTOR_TOOLS: readonly ToolDefinition[] = Object.freeze([
   },
 ] satisfies ToolDefinition[]);
 
+/**
+ * LifeOS's add, as a tool of its own with its real fields (16 Dec, a real-model run: with only `params: object`
+ * to go on, four adds in four guessed `game`, `type`, `date`, `oneOff`, `notify`, failed, and she narrated the
+ * retry). Only in the tool list while LifeOS is on with changes allowed (`toolsFor`); a call is the same as
+ * connector_invoke {connector: "lifeos", action: "add_event", params}, through every check.
+ */
+export const LIFEOS_ADD_TOOL_NAME = "lifeos_add_event";
+const DAY_OR_TIME = 'A day for an all-day event ("2026-12-17") or a day and time on their clock ("2026-12-17T18:00").';
+export const LIFEOS_ADD_TOOL: ToolDefinition = Object.freeze({
+  name: LIFEOS_ADD_TOOL_NAME,
+  description:
+    "Add an event to LifeOS (the owner's planner on their phone) when they ask for one. Call it as soon as they ask, with only what they've said (even nothing), and call it again with each answer: until the event is complete the hub answers with the one question to ask next, so ask only that. Leave out every field they didn't give: never make up a note, a reminder time, a repeat or a length. The hub then reads the event back and it waits for their yes; LifeOS adds it the next time it opens. Never say this tool's name or its fields to them.",
+  input_schema: {
+    type: "object",
+    properties: {
+      title: { type: "string", description: "The event's name, as they said it." },
+      category: { type: "string", enum: ["irl", "game", "entertainment"], description: "irl: a plan in real life. game: a game event. entertainment: something to watch or read." },
+      subCategory: {
+        type: "string",
+        enum: ["Genshin Impact", "Honkai Star Rail", "Wuthering Waves", "Other", "Anime", "Manga", "Manhwa", "Book", "Show"],
+        description: "For a game, the game (genshin → Genshin Impact, star rail → Honkai Star Rail, wuwa → Wuthering Waves); for entertainment, the kind. Leave out for irl.",
+      },
+      eventType: {
+        type: "string",
+        enum: ["dailies", "weeklies", "mainQuestline", "worldQuests", "characterBuilding", "materialFarming", "mapExploration", "shopReset", "updateRelease", "preInstall", "livestream", "albumRelease", "bannerWindow", "battlePass", "endgameContent", "inGameEvents", "irlTieIn"],
+        description: "Genshin Impact, Honkai Star Rail and Wuthering Waves only: a banner is bannerWindow, an update or patch updateRelease, an in-game event inGameEvents.",
+      },
+      start: { type: "string", description: DAY_OR_TIME },
+      end: { type: "string", description: "When it ends, only if they said (a last day, or a day and time)." },
+      durationMinutes: { type: ["integer", "null"], description: "How long it lasts, only if they said; null when they said it doesn't matter." },
+      notes: { type: "string", description: "Only a note in their own words that isn't already the title, game, type, repeat or reminder. Usually leave out." },
+      location: { type: ["string", "null"], description: "irl only: where, by name, if they said; null for nowhere in particular." },
+      expenses: {
+        type: ["object", "null"],
+        properties: { lines: { type: "array", items: { type: "object", properties: { title: { type: "string" }, amount: { type: "number" } }, required: ["title", "amount"], additionalProperties: false } } },
+        additionalProperties: false,
+        description: "irl, not repeating: costs they named; null for none.",
+      },
+      recurrence: {
+        type: ["object", "null"],
+        properties: {
+          frequency: { type: "string", enum: ["daily", "weekly", "monthly", "everyNMonths"] },
+          interval: { type: "integer", description: "Every how many days, weeks or months (default 1)." },
+          daysOfWeek: { type: "array", items: { type: "integer", minimum: 1, maximum: 7 }, description: "Weekly only: 1 = Sunday … 7 = Saturday." },
+          end: { type: "string", description: "The last day it repeats, if they said." },
+          occurrenceCount: { type: "integer", description: "How many times, if they said." },
+        },
+        required: ["frequency"],
+        additionalProperties: false,
+        description: "How it repeats; null when it's a one-off. Leave out until they've said.",
+      },
+      notifications: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            minutesBefore: { type: "integer", description: "A reminder this many minutes before it starts." },
+            at: { type: "string", description: 'A reminder at this time on its day ("21:00").' },
+            ifNotDoneBy: { type: "string", description: 'Games only: a reminder at this time if it isn\'t done ("21:00").' },
+          },
+          additionalProperties: false,
+        },
+        description: "Reminders, only with a time they said; [] when they don't want one. Leave out until they've said.",
+      },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+} satisfies ToolDefinition) as ToolDefinition;
+
+/** A call to `lifeos_add_event`, as the connector_invoke call it stands for; any other call as it is. */
+export function asConnectorCall<T extends { name: string; input: unknown }>(call: T): T {
+  if (call.name !== LIFEOS_ADD_TOOL_NAME) return call;
+  const params = call.input && typeof call.input === "object" && !Array.isArray(call.input) ? call.input : {};
+  return { ...call, name: "connector_invoke", input: { connector: "lifeos", action: "add_event", params } };
+}
+
+/** LifeOS is on, set up and may take changes (with connectors on): `LIFEOS_ADD_TOOL` is in her list. */
+export function lifeosAddsOn(connectors: Pick<Connectors, "view">): boolean {
+  try {
+    const view = connectors.view("lifeos");
+    return Boolean(view?.enabled && view.allowChanges && (view.status === "ready" || view.status === "error"));
+  } catch {
+    return false;
+  }
+}
+
 function isConnectorTool(name: string): name is ConnectorToolName {
-  return (CONNECTOR_TOOL_NAMES as readonly string[]).includes(name);
+  return (CONNECTOR_TOOL_NAMES as readonly string[]).includes(name) || name === LIFEOS_ADD_TOOL_NAME;
 }
 
 /** What the page and the Mac app carry out when a draft brings text for the clipboard. */
@@ -125,10 +213,11 @@ function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: 
       }
       if (!view?.enabled) return undefined;
       if (!view.allowChanges) return "[context] They want to add a LifeOS event, but changes are off for LifeOS: tell them to turn on Allow changes in Settings › Connections › LifeOS.";
+      if (!lifeosAddsOn(connectors)) return undefined;
       if (starts) {
-        return '[context] They want to add an event to LifeOS. Before you answer, call connector_invoke {"connector": "lifeos", "action": "add_event", "params": {…}} with whatever they have said about it (even nothing): the hub answers with the one short question to ask next. Ask only that question, in a few words, and nothing else. After each answer call add_event again, until the hub reads the event back.';
+        return "[context] They want to add an event to LifeOS. Before you say anything, call lifeos_add_event with only what they have said about it (even nothing): the hub answers with the one short question to ask next. Ask only that question, in a few words, and nothing else; don't say you're adding it.";
       }
-      return "[context] You're filling in a LifeOS event with them, and this message answers your last question about it. Call add_event again now with their answer (the hub keeps what they said before); ask only the next question the hub gives you, or read it back when the hub does.";
+      return "[context] You're filling in a LifeOS event with them, and this message answers your last question about it. Call lifeos_add_event again now with their answer (the hub keeps what they said before; leave out anything they didn't say); ask only the next question the hub gives you, or read it back when the hub does.";
     },
   };
 }
@@ -339,7 +428,8 @@ export function createConnectorToolbox(args: {
       // Her own words may not have asked (6 Dec: none did), so the hub's read-back ends on the question.
       return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
-    async apply(call: ToolCall): Promise<ToolOutcome> {
+    async apply(given: ToolCall): Promise<ToolOutcome> {
+      const call = asConnectorCall(given);
       count += 1;
       const order = count;
       if (call.name === "list_connectors") return { content: args.connectors.describe(), status: "read" };

@@ -733,7 +733,9 @@ export function dropPlans(text: string, final: boolean, from = 0, lastLineClosed
 
 /** Every tool the hub gives a companion (HUB_TOOLS); a test keeps the two in step. */
 export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "add_note", "edit_note", "find_notes", "open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "fill_fields", "control_system", "list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
-const TOOL_ALT = HUB_TOOL_NAMES.join("|");
+/** Every name she may write out as a call: the hub's tools, and LifeOS's add (in her list only while LifeOS takes changes). */
+const CALL_NAMES = [...HUB_TOOL_NAMES, "lifeos_add_event"] as const;
+const TOOL_ALT = CALL_NAMES.join("|");
 /** Markup a pseudo call may sit behind: backticks, bold, a bullet, a bracket. */
 const CALL_MARKUP = String.raw`[ \t\`*_>\-•\[(]*`;
 const PSEUDO_CALL_LINE = new RegExp(String.raw`^${CALL_MARKUP}(?:(?:\*\*)?mood(?:\*\*)?[: \t]+)?[\w.]*?(?:${TOOL_ALT})\w*`, "i");
@@ -751,7 +753,7 @@ const MAY_NAME_TOOL = new RegExp(TOOL_ALT, "i");
  * (qwen3:8b through Ollama, 4 Dec). Only with a colon or bracket after, so
  * "Complete task three first" is speech, not a call.
  */
-const SPACED_NAMES = HUB_TOOL_NAMES.map((name) => name.replace(/_/g, " "));
+const SPACED_NAMES = CALL_NAMES.map((name) => name.replace(/_/g, " "));
 const SPACED_CALL_LINE = new RegExp(String.raw`^${CALL_MARKUP}(?:${SPACED_NAMES.map((name) => name.replace(" ", "[ \\t-]+")).join("|")})[ \t]*[:(]`, "i");
 
 /** An open line that could still become a call written in words: held until the next word decides. */
@@ -811,7 +813,7 @@ export function toolCallHold(text: string): number | null {
 
 /** Where a model writes its tools from: "functions.set_reminder". */
 const NAMESPACE_DOT = /^(?:functions|tools|default_api)\.$/i;
-const NAME_STARTS = [...HUB_TOOL_NAMES, "functions.", "tools.", "default_api."];
+const NAME_STARTS = [...CALL_NAMES, "functions.", "tools.", "default_api."];
 
 /** A run still arriving could become a hub tool's name: it, or the part after a "_" or ".", begins one. */
 function mayBecomeToolName(run: string): boolean {
