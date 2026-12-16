@@ -66,7 +66,7 @@ type Props = {
   /** Called inside the press itself (pointerdown and pointerup), so the page can unlock sound there. */
   onGesture?: () => void;
   /**
-   * Out of sight this long (window closed, hidden or covered), her model and its textures are freed
+   * Out of sight this long (window closed or hidden, or another app's window over it), her model and its textures are freed
    * for the speech engines; she loads again, from memory, when the stage is seen. The last frame
    * stays up meanwhile. Off when not given.
    */
@@ -88,6 +88,13 @@ const SMOOTH_CALM_FRAME_MS = 1000 / 60;
 const COVERED_FRAME_MS = 1000 / 20;
 /** How long she has to be calm before the frame rate drops, so a release or a last word settles at full rate. */
 const CALM_AFTER_MS = 1500;
+/** With no model drawn (loading, freed, failed), how often the loop looks for one to load. */
+const EMPTY_CHECK_MS = 250;
+/** Back from being freed: her last frame stands in this long before the loading mark shows. */
+const SLOW_RETURN_MS = 700;
+/** A model that drew before and now failed (the hub restarting) is tried again, backing off to this. */
+const RETRY_FIRST_MS = 2000;
+const RETRY_MAX_MS = 30_000;
 
 /** Every model's face takes this share of the stage height, centred this far down, so the cast reads at one height. */
 const FACE_SHARE = 0.24;
@@ -175,6 +182,16 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     // Whose model just failed: not asked for again until someone else is on stage (or "Try again").
     let failedId: string | null = null;
     const seen = new Set<string>();
+    let releaseTimer = 0;
+    /** Her model was freed out of sight (releaseHiddenMs) and her last frame is still on the canvas. */
+    let frozen = false;
+    /** Whose model was freed: loaded again, she carries on with her mood, life and pose. */
+    let resumeId: string | null = null;
+    let slowTimer = 0;
+    let retryTimer = 0;
+    let retryMs = RETRY_FIRST_MS;
+    /** Loading again on its own after a failure: the error stays up until it works. */
+    let retrying = false;
     let profile = profileFor(agentRef.current.id);
     let mixer = new MoodMixer(agentRef.current.id);
     let eyes = new GazeController();
@@ -354,7 +371,12 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       }
       // A new size clears the canvas. Resize observers run after this frame's draw and before
       // the paint, so draw again now, or a side view opening shows a blank frame.
-      if (sized) redrawNow?.(performance.now());
+      if (sized && haru) redrawNow?.(performance.now());
+      // Freed, her last frame just went with the old size: the loading mark until she's back.
+      if (sized && frozen) {
+        frozen = false;
+        report("loading", `Loading ${agentRef.current.displayName} (Live2D)…`);
+      }
     }
     let redrawNow: ((now: number) => void) | null = null;
     const observer = new ResizeObserver(() => resize());
@@ -365,6 +387,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     const onLost = (event: Event) => {
       event.preventDefault();
       cancelAnimationFrame(frame);
+      window.clearTimeout(emptyTimer);
       haru?.release();
       haru = null;
       shownId = null;
@@ -378,9 +401,14 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     canvas.addEventListener("webglcontextlost", onLost);
     canvas.addEventListener("webglcontextrestored", onRestored);
 
-    /** Her model was freed while the stage was out of sight (releaseHiddenMs). */
-    let released = false;
-    let releaseTimer = 0;
+
+    /** Clears the canvas: someone else's last frame mustn't stand in for her. */
+    function clearCanvas() {
+      frozen = false;
+      if (!gl || gl.isContextLost()) return;
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
 
     /** Load whoever holds the stage; the previous model keeps drawing until hers is ready. */
     function swapTo(who: CastAgent) {
@@ -388,9 +416,17 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       loadingId = who.id;
       const requested = performance.now();
       const cold = !seen.has(who.id);
-      // Back from being freed while out of sight: her last frame is still up, so no loading mark.
-      if (!haru && !released) report("loading", `Loading ${who.displayName} (Live2D)…`);
-      released = false;
+      window.clearTimeout(slowTimer);
+      if (frozen && who.id === resumeId) {
+        // Back from being freed: her last frame stands in, and the loading mark shows only if this is slow.
+        slowTimer = window.setTimeout(() => {
+          if (!disposed && loadingId === who.id) report("loading", `Loading ${who.displayName} (Live2D)…`);
+        }, SLOW_RETURN_MS);
+      } else if (!haru && !retrying) {
+        if (frozen) clearCanvas();
+        report("loading", `Loading ${who.displayName} (Live2D)…`);
+      }
+      retrying = false;
       castModels()
         .then((models) => {
           const entry = models.get(who.id);
@@ -406,21 +442,29 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
             loaded.release();
             return;
           }
+          window.clearTimeout(slowTimer);
+          retryMs = RETRY_FIRST_MS;
+          // The same companion back after being freed carries on where she was.
+          const resumed = who.id === resumeId;
+          resumeId = null;
+          frozen = false;
           haru?.release();
           haru = loaded;
           shownId = who.id;
           loadingId = null;
           seen.add(who.id);
-          // Her own posture, moods, and gaze start fresh.
-          profile = profileFor(who.id);
-          mixer = new MoodMixer(who.id);
-          eyes = new GazeController();
-          restMouth = restMouthFor(who.id);
-          persona = personaFor(who.id);
-          tracker = new MoodTracker(who.id);
-          moodSeq = -1;
-          fallbackEmotion = null;
-          life = new StageLife(rigCaps(loaded.rig, (id) => loaded.has(id)));
+          if (!resumed) {
+            // Her own posture, moods, and gaze start fresh.
+            profile = profileFor(who.id);
+            mixer = new MoodMixer(who.id);
+            eyes = new GazeController();
+            restMouth = restMouthFor(who.id);
+            persona = personaFor(who.id);
+            tracker = new MoodTracker(who.id);
+            moodSeq = -1;
+            fallbackEmotion = null;
+            life = new StageLife(rigCaps(loaded.rig, (id) => loaded.has(id)));
+          }
           resetTouch();
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
@@ -428,6 +472,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         })
         .catch((error: unknown) => {
           if (disposed || loadingId !== who.id) return;
+          window.clearTimeout(slowTimer);
           loadingId = null;
           failedId = who.id;
           const message = error instanceof Error ? error.message : String(error);
@@ -435,7 +480,20 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
           haru?.release();
           haru = null;
           shownId = null;
-          if (/404/.test(message)) report("missing", `No 2D model for ${who.displayName} (npm run live2d:rigs)`);
+          if (frozen) clearCanvas();
+          // She drew before, so this is passing (the hub restarting reads as no models at all): try
+          // again, backing off. A model that was never there isn't asked for again on its own.
+          const known = seen.has(who.id);
+          if (known || !/404/.test(message)) {
+            window.clearTimeout(retryTimer);
+            retryTimer = window.setTimeout(() => {
+              if (disposed || failedId !== who.id) return;
+              failedId = null;
+              retrying = true;
+            }, retryMs);
+            retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+          }
+          if (/404/.test(message) && !known) report("missing", `No 2D model for ${who.displayName} (npm run live2d:rigs)`);
           else report("error", message || "Live2D model didn't load");
         });
     }
@@ -443,18 +501,21 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     if (!gl) report("error", "WebGL isn't available for the Live2D stage.");
     else swapTo(agentRef.current);
 
-    // Out of sight for a while: free her model and textures (hundreds of MB on the GPU). Nothing is
-    // drawn while hidden anyway; the frame loop loads her again on the first frame back.
+    // Out of sight for a while (hidden, or covered by another app's window): free her model and
+    // textures (hundreds of MB on the GPU). Nothing is drawn meanwhile anyway; the frame loop loads
+    // her again on the first frame back, her last frame standing in until hers is drawn.
+    const outOfSight = () => document.hidden || coveredByWindow();
     const onVisibility = () => {
       window.clearTimeout(releaseTimer);
-      if (!releaseHiddenMs || !document.hidden) return;
+      if (!releaseHiddenMs || !outOfSight()) return;
       releaseTimer = window.setTimeout(() => {
-        if (disposed || !document.hidden || !haru) return;
+        if (disposed || !outOfSight() || !haru) return;
+        resumeId = shownId;
         haru.release();
         haru = null;
         shownId = null;
         loadingId = null;
-        released = true;
+        frozen = true;
       }, releaseHiddenMs);
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -701,16 +762,23 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     // Another app's window covers the whole stage (the Mac app says so; macOS still calls the page
     // visible while its corners peek out): the loop stops, the last frame stays, and it starts again
     // when she's uncovered.
+    let emptyTimer = 0;
     const onCover = () => {
+      onVisibility();
       if (coveredByWindow() || disposed) return;
       cancelAnimationFrame(frame);
+      window.clearTimeout(emptyTimer);
       frame = requestAnimationFrame(tick);
     };
     const tick = (now: number) => {
       if (coveredByWindow()) return;
-      frame = requestAnimationFrame(tick);
+      // No model drawn and none on its way (freed, failed, none to show): look a few times a second.
+      const slow = !haru && !loadingId;
+      if (slow) emptyTimer = window.setTimeout(() => (frame = requestAnimationFrame(tick)), EMPTY_CHECK_MS);
+      else frame = requestAnimationFrame(tick);
+      // The display's frame time, from back-to-back frames only.
       if (tickAt > -Infinity) refreshMs += (Math.min(Math.max(now - tickAt, 4), 34) - refreshMs) * 0.1;
-      tickAt = now;
+      tickAt = slow ? -Infinity : now;
       const { activity: doing } = live.current;
       const covered = Boolean(stageEl.closest("[inert]"));
       // A pointer resting over the stage is calm once her eyes have settled; only a moving one keeps her busy.
@@ -725,8 +793,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         doing === "speaking" ||
         doing === "sample" ||
         devTalkRef.current ||
-        voiceRef.current.current.amp > 0.001 ||
-        !haru
+        voiceRef.current.current.amp > 0.001
       ) {
         busyAt = now;
       }
@@ -943,6 +1010,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       document.removeEventListener("visibilitychange", onAway);
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearTimeout(releaseTimer);
+      window.clearTimeout(slowTimer);
+      window.clearTimeout(retryTimer);
+      window.clearTimeout(emptyTimer);
       canvas.removeEventListener("webglcontextlost", onLost);
       canvas.removeEventListener("webglcontextrestored", onRestored);
       haru?.release();
