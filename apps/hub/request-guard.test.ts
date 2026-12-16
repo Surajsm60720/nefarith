@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import Fastify from "fastify";
 import { describe, it } from "vitest";
 import { registerErrorHandler, SERVER_ERROR } from "./error-handler.ts";
-import { allowedHost, allowedOrigin, extraHostsFromEnv, PAGE_CSP, registerRequestGuard } from "./request-guard.ts";
+import { allowedHost, allowedOrigin, devOriginsFromEnv, extraHostsFromEnv, PAGE_CSP, registerRequestGuard } from "./request-guard.ts";
 
 describe("request guard", () => {
   it("answers on this machine, the LAN and the tailnet, never a public domain", () => {
@@ -50,7 +50,27 @@ describe("request guard", () => {
     // The owner following a link to the hub's page is fine; its own requests are same-origin.
     assert.equal((await app.inject({ method: "GET", url: "/", headers: { ...crossSite, "sec-fetch-mode": "navigate" } })).statusCode, 200);
     assert.equal((await call("GET", { host: "127.0.0.1:8787", "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" })).statusCode, 200);
-    assert.equal((await call("GET", { host: "127.0.0.1:8787", "sec-fetch-site": "same-site", "sec-fetch-mode": "cors" })).statusCode, 200);
+    // 16 Dec: another page on this host at another port is same-site: refused for the API, reads too, unless it is
+    // the development page (Vite, whose own requests come through its proxy as same-origin anyway).
+    const sameSite = { host: "127.0.0.1:8787", "sec-fetch-site": "same-site" };
+    assert.equal((await call("GET", { ...sameSite, "sec-fetch-mode": "cors", origin: "http://127.0.0.1:3000" })).statusCode, 403);
+    assert.equal((await call("GET", { ...sameSite, "sec-fetch-mode": "no-cors" })).statusCode, 403);
+    assert.equal((await call("POST", { ...sameSite, "sec-fetch-mode": "cors", origin: "http://localhost:3000" })).statusCode, 403);
+    assert.equal((await call("GET", { ...sameSite, "sec-fetch-mode": "cors", origin: "http://127.0.0.1:5173" })).statusCode, 200);
+    assert.equal((await call("POST", { ...sameSite, "sec-fetch-mode": "cors", origin: "http://localhost:5173" })).statusCode, 200);
+    // The hub's page itself, opened by a link from another port, still opens.
+    assert.equal((await app.inject({ method: "GET", url: "/", headers: { ...sameSite, "sec-fetch-mode": "navigate" } })).statusCode, 200);
+    await app.close();
+  });
+
+  it("takes NEF_DEV_ORIGIN as the development page instead", async () => {
+    const app = Fastify();
+    registerRequestGuard(app, [], devOriginsFromEnv("http://127.0.0.1:4000/"));
+    app.get("/api/x", async () => ({ ok: true }));
+    const call = (origin: string) => app.inject({ method: "GET", url: "/api/x", headers: { host: "127.0.0.1:8787", "sec-fetch-site": "same-site", "sec-fetch-mode": "cors", origin } });
+    assert.equal((await call("http://127.0.0.1:4000")).statusCode, 200);
+    assert.equal((await call("http://127.0.0.1:5173")).statusCode, 403);
+    assert.deepEqual(devOriginsFromEnv(undefined), ["http://127.0.0.1:5173", "http://localhost:5173"]);
     await app.close();
   });
 

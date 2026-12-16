@@ -300,8 +300,9 @@ describe("pairing routes", () => {
       const res = await post(headers);
       assert.equal(res.statusCode, 403, JSON.stringify(headers));
     }
-    // Reading stays open to this machine.
-    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "127.0.0.1:8787", origin: "http://localhost:3000", "sec-fetch-site": "same-site" } })).statusCode, 200);
+    // Reading stays open to this machine, but not to another page on it (16 Dec: same-site, another port).
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "127.0.0.1:8787" } })).statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "127.0.0.1:8787", origin: "http://localhost:3000", "sec-fetch-site": "same-site" } })).statusCode, 403);
   });
 
   it("knows which routes are open and which stay on this machine", () => {
