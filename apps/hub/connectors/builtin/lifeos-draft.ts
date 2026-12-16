@@ -363,10 +363,15 @@ const EN_START = new RegExp(
 );
 const JP_START = /LifeOS|ライフOS/i;
 const JP_ADD = /(?:追加|入れ|登録|作)/;
+const JP_ADD_ASK = /(?:追加|登録)(?:して|しといて|しておいて|お願い|を?頼む|しよう)|入れて(?:おいて|ほしい|くれ|ね|。|$)|入れといて/;
 
 export function startsLifeosAdd(text: string): boolean {
   const flat = text.replace(/[’‘]/g, "'").trim();
   if (!flat) return false;
   if (EN_START.test(flat)) return true;
-  return JP_START.test(flat) && JP_ADD.test(flat) && /予定|イベント|エントリ/.test(flat);
+  if (!JP_START.test(flat)) return false;
+  // 「…をLifeOSに追加して」 asks for an add whatever it's called (16 Dec: 「鳴潮の生放送「3.0予告」をLifeOSに追加して」
+  // wasn't one, so she read it back with no call); 「LifeOSに入れた生放送」 only talks about one.
+  if (JP_ADD_ASK.test(flat)) return true;
+  return JP_ADD.test(flat) && /予定|イベント|エントリ/.test(flat);
 }

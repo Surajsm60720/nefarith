@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import type { ToolCall, ToolOutcome } from "../memory-tools.ts";
 import { createLifeosConnector } from "./builtin/lifeos.ts";
+import { startsLifeosAdd } from "./builtin/lifeos-draft.ts";
 import type { MacEvent } from "./builtin/applecalendar.ts";
 import { event, macCalendar, scriptedHub } from "./turn-harness.ts";
 
@@ -694,6 +695,26 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     );
     assert.equal(asked.results[0]!.status, "pending");
     assert.match(asked.saved, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間。/);
+  });
+
+  it("the second run's Japanese wait: 「まだ」 holds it, and 「うん、お願い」 right after sends it", async () => {
+    const { say, sent, pending } = realRun("japanese-wait", "yuri");
+    const call = { title: "鳴潮 3.0予告 生放送", category: "game", subCategory: "Wuthering Waves", eventType: "livestream", start: "2026-12-19T20:00", durationSeconds: 3600, recurrence: null, notifications: [] };
+    const asked = await say("土曜日の夜8時から1時間、鳴潮の生放送「3.0予告」をLifeOSに追加して。一回きり、通知なし", [call], "「3.0予告」を12月19日(土) 20時から1時間、一回きりで入れるわよ。これで進めていいかしら。");
+    assert.equal(asked.results[0]!.status, "pending");
+    const wait = await say("まだ", [], "あら、まだなのね。急がなくていいわよ。確認が済んだら、そのときに教えてちょうだい。");
+    assert.match(wait.context, /They want to wait/);
+    assert.equal(pending().length, 1);
+    const go = await say("うん、お願い", [call], "追加したわ。");
+    assert.match(go.context, /They said yes, so the hub carried out the change you read back/);
+    assert.equal(sent().length, 1);
+  });
+
+  it("the second run's 「…をLifeOSに追加して」 with no 予定 in it starts an add", () => {
+    assert.equal(startsLifeosAdd("土曜日の夜8時から1時間、鳴潮の生放送「3.0予告」をLifeOSに追加して。一回きり、通知なし"), true);
+    assert.equal(startsLifeosAdd("明日、原神のバナー「海灯祭」をLifeOSに入れておいて"), true);
+    assert.equal(startsLifeosAdd("LifeOSに入れた生放送はいつ？"), false);
+    assert.equal(startsLifeosAdd("LifeOSに何が入ってる？"), false);
   });
 
   it("in Japanese, the hub's read-back (when hers is missing) is Japanese and asks once", async () => {
