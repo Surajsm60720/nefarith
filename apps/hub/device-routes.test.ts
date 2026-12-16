@@ -607,6 +607,27 @@ describe("hub with linked devices", () => {
     const cloud = await asPhone({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: chatBefore.provider === "openai" ? "gemini" : "openai", model: "m" } } });
     assert.equal(cloud.json().chatPending, true);
     assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
+    // A reset to the hub's own choice (null) from the phone is judged by where that goes: held while the
+    // Mac app's own pick is elsewhere, and confirmed in the Mac app it goes back to the default.
+    const mac0 = { "x-nef-client": "macos" };
+    await app.inject({ method: "PATCH", url: "/api/settings", headers: mac0, payload: { chat: { provider: "ollama", model: "llama", baseUrl: "http://127.0.0.1:11434" } } });
+    const reset = await asPhone({ method: "PATCH", url: "/api/settings", payload: { chat: null } });
+    assert.equal(reset.json().chatPending, true);
+    assert.equal(db.settings.resolve().chat.value.provider, "ollama");
+    const resetHeld = db.settings.pendingChat()!;
+    assert.equal(resetHeld.value, null);
+    assert.equal((await app.inject({ method: "POST", url: "/api/settings/pending", headers: mac0, payload: { setting: "chat", confirm: true, at: resetHeld.at } })).statusCode, 200);
+    assert.deepEqual(db.settings.resolve().chat, { value: chatBefore, source: db.settings.resolve().chat.source });
+    assert.notEqual(db.settings.resolve().chat.source, "owner");
+    // Already the hub's own: a reset changes nothing and goes through.
+    assert.equal((await asPhone({ method: "PATCH", url: "/api/settings", payload: { chat: null } })).json().chatPending, undefined);
+    // Two holds in one millisecond get different stamps.
+    const when = new Date();
+    db.settings.holdSwitch("bridges", null, when);
+    const first = db.settings.pendingSwitch("bridges")!.at;
+    db.settings.holdSwitch("bridges", null, when);
+    assert.notEqual(db.settings.pendingSwitch("bridges")!.at, first);
+    db.settings.clearPendingSwitch("bridges");
     // Connectors and app control: off from the phone at once, on again only after the Mac's Confirm.
     const mac = { "x-nef-client": "macos" };
     for (const key of ["connectors", "bridges"] as const) {
@@ -616,7 +637,7 @@ describe("hub with linked devices", () => {
       const on = await asPhone({ method: "PATCH", url: "/api/settings", payload: { [key]: "on" } });
       assert.equal(on.statusCode, 200);
       assert.equal(on.json()[`${key}Pending`], true, key);
-      assert.match(on.json().note, /until you confirm in Settings on the Mac/);
+      assert.match(on.json().note, /waits for a confirm on the hub's own computer \(Mac Settings, or the curl in docs\/self-hosting\.md\)/);
       assert.equal(db.settings.resolve()[key].value, "off", key);
       // Back to the default (on) is the same as on.
       assert.equal((await asPhone({ method: "PATCH", url: "/api/settings", payload: { [key]: null } })).json()[`${key}Pending`], true, key);

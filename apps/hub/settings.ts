@@ -241,9 +241,19 @@ const SWITCH_PENDING: Record<HeldSwitch, string> = { bridges: "bridgesPending", 
 export type PendingSwitch = { value: "on"; device: string | null; at: string };
 
 /** A chat backend at a new address, waiting for the owner's Confirm in the Mac app. `device`: the linked device that sent it. */
-export type PendingChat = { value: ChatChoice; device: string | null; at: string };
+export type PendingChat = { value: ChatChoice | null; device: string | null; at: string };
 /** A speech engine that sends her replies to a service outside the Mac, waiting for the same Confirm. */
-export type PendingSpeech = { value: (typeof SPEECH_ENGINES)[number]; device: string | null; at: string };
+export type PendingSpeech = { value: (typeof SPEECH_ENGINES)[number] | null; device: string | null; at: string };
+
+/**
+ * A held change's `at`: its time, and a counter, so two holds in the same millisecond still differ and a
+ * Confirm for the first never applies the second.
+ */
+let stampCount = 0;
+function stamp(now: Date): string {
+  stampCount = (stampCount + 1) % 1_000_000;
+  return `${now.toISOString()}#${stampCount}`;
+}
 
 const sameAddress = (a: string | undefined, b: string | undefined) => (a ?? "").trim().replace(/\/+$/, "").toLowerCase() === (b ?? "").trim().replace(/\/+$/, "").toLowerCase();
 
@@ -255,14 +265,18 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
   );
   const remove = db.prepare(`DELETE FROM settings WHERE key = ?`);
 
-  /** A held change's row: { value, device, at }, or null when there's none or it no longer reads. */
-  function pendingRow<T>(key: string, parse: (value: unknown) => T | null): { value: T; device: string | null; at: string } | null {
+  /**
+   * A held change's row: { value, device, at }, or null when there's none or it no longer reads. `parse` answers
+   * `{ value }`, or null when the stored value no longer reads (a held value may itself be null: back to the default).
+   */
+  function pendingRow<T>(key: string, parse: (value: unknown) => { value: T } | null): { value: T; device: string | null; at: string } | null {
     const raw = owner()[key];
     if (!raw) return null;
     try {
       const data = JSON.parse(raw) as { value?: unknown; device?: unknown; at?: unknown };
-      const value = parse(data.value);
-      if (value === null) return null;
+      const parsed = parse(data.value);
+      if (parsed === null) return null;
+      const { value } = parsed;
       return { value, device: typeof data.device === "string" ? data.device : null, at: typeof data.at === "string" ? data.at : "" };
     } catch {
       return null;
@@ -308,19 +322,25 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
      * phone's token can't point every later chat at a service or server of its choosing. A model change
      * with the same provider at the same address goes through.
      */
-    chatNeedsConfirm(choice: ChatChoice): boolean {
+    chatNeedsConfirm(choice: ChatChoice | null): boolean {
+      // Back to the hub's own (null): judged by where that goes.
+      if (choice === null) choice = resolveChat(undefined, env).value;
       const current = resolve().chat.value;
       if (current.provider !== choice.provider) return true;
       if (!CHAT_ADDRESSABLE.includes(choice.provider)) return false;
       return !sameAddress(current.baseUrl, choice.baseUrl);
     },
     /** Holds a chat change for the Mac app's Confirm; a newer one replaces it. */
-    holdChat(value: ChatChoice, device: string | null, now = new Date()): void {
-      upsert.run(CHAT_PENDING, JSON.stringify({ value, device, at: now.toISOString() }), now.toISOString());
+    holdChat(value: ChatChoice | null, device: string | null, now = new Date()): void {
+      upsert.run(CHAT_PENDING, JSON.stringify({ value, device, at: stamp(now) }), now.toISOString());
     },
     /** The chat change waiting for the Mac app's Confirm, or null. */
     pendingChat(): PendingChat | null {
-      return pendingRow(CHAT_PENDING, (value) => parseChat(value) ?? null);
+      return pendingRow(CHAT_PENDING, (value) => {
+        if (value === null) return { value: null };
+        const choice = parseChat(value);
+        return choice ? { value: choice } : null;
+      });
     },
     /** Drops the waiting chat change. True when there was one. */
     clearPendingChat(): boolean {
@@ -331,13 +351,15 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
      * when they don't go there now. From anywhere but the Mac app it waits for Confirm (`holdSpeech`).
      */
     speechNeedsConfirm(value: string | null): boolean {
-      return value === "elevenlabs" && resolve().speech.value !== "elevenlabs";
+      // Back to the hub's own (null): judged by what that is.
+      const target = value ?? pick(SPEECH_ENGINES, undefined, currentSpeech(env.speech) as string | undefined, DEFAULTS.speech).value;
+      return target === "elevenlabs" && resolve().speech.value !== "elevenlabs";
     },
     holdSpeech(value: PendingSpeech["value"], device: string | null, now = new Date()): void {
-      upsert.run(SPEECH_PENDING, JSON.stringify({ value, device, at: now.toISOString() }), now.toISOString());
+      upsert.run(SPEECH_PENDING, JSON.stringify({ value, device, at: stamp(now) }), now.toISOString());
     },
     pendingSpeech(): PendingSpeech | null {
-      return pendingRow(SPEECH_PENDING, (value) => (SPEECH_ENGINES as readonly unknown[]).includes(value) ? (value as PendingSpeech["value"]) : null);
+      return pendingRow(SPEECH_PENDING, (value) => (value === null || (SPEECH_ENGINES as readonly unknown[]).includes(value) ? { value: value as PendingSpeech["value"] } : null));
     },
     clearPendingSpeech(): boolean {
       return remove.run(SPEECH_PENDING).changes > 0;
@@ -347,10 +369,10 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       return value !== "off" && resolve()[key].value === "off";
     },
     holdSwitch(key: HeldSwitch, device: string | null, now = new Date()): void {
-      upsert.run(SWITCH_PENDING[key], JSON.stringify({ value: "on", device, at: now.toISOString() }), now.toISOString());
+      upsert.run(SWITCH_PENDING[key], JSON.stringify({ value: "on", device, at: stamp(now) }), now.toISOString());
     },
     pendingSwitch(key: HeldSwitch): PendingSwitch | null {
-      return pendingRow(SWITCH_PENDING[key], (value) => (value === "on" ? ("on" as const) : null));
+      return pendingRow(SWITCH_PENDING[key], (value) => (value === "on" ? { value: "on" as const } : null));
     },
     clearPendingSwitch(key: HeldSwitch): boolean {
       return remove.run(SWITCH_PENDING[key]).changes > 0;

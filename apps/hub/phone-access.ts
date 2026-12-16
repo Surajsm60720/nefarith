@@ -44,9 +44,22 @@ export function allowedSource(address: string | undefined | null, access: PhoneA
   return (kind === "tailscale" && access.tailnet) || (kind === "lan" && access.lan);
 }
 
-/** NEF_PHONE_ACCESS="tailnet,lan": turned on from the environment (a self-hosted or headless hub). */
-export function accessFromEnv(value: string | undefined): PhoneAccess {
-  const parts = new Set((value ?? "").split(",").map((part) => part.trim().toLowerCase()));
+/** The words NEF_PHONE_ACCESS takes. */
+const ACCESS_WORDS = new Set(["tailnet", "tailscale", "lan", "off", "0", "none", "no", "false"]);
+
+/** Words in NEF_PHONE_ACCESS it doesn't know ("on", "1"): the hub warns and reads the variable as unset. */
+export function unknownAccessWords(value: string | undefined): string[] {
+  return (value ?? "").split(",").map((part) => part.trim().toLowerCase()).filter((part) => part && !ACCESS_WORDS.has(part));
+}
+
+/**
+ * NEF_PHONE_ACCESS="tailnet,lan": set from the environment (a self-hosted or headless hub). When set, it is the
+ * access exactly: a saved "lan" in a copied data folder doesn't come back with `tailnet`. Null when unset, or
+ * when it holds a word the hub doesn't know (then Settings decides, as if unset).
+ */
+export function accessFromEnv(value: string | undefined): PhoneAccess | null {
+  const parts = new Set((value ?? "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean));
+  if (!parts.size || unknownAccessWords(value).length) return null;
   return { tailnet: parts.has("tailnet") || parts.has("tailscale"), lan: parts.has("lan") };
 }
 
@@ -60,7 +73,7 @@ export const DEFAULT_PORT = 8787;
  * listener the copy's settings had on. Setting NEF_PHONE_ACCESS (lan, tailnet) opens it on any port.
  */
 export function accessBlockFromEnv(value: string | undefined, port: number): string | null {
-  const said = (value ?? "").trim().toLowerCase();
+  const said = unknownAccessWords(value).length ? "" : (value ?? "").trim().toLowerCase();
   if (["off", "0", "none", "no", "false"].includes(said)) return "Turned off where the hub was started (NEF_PHONE_ACCESS=off).";
   if (!said && port !== DEFAULT_PORT) {
     return `This hub runs on port ${port}, not ${DEFAULT_PORT}, so it only answers on this machine. Set NEF_PHONE_ACCESS (lan, tailnet) where it starts to let phones in.`;
@@ -94,17 +107,20 @@ export function createPhoneAccess(deps: {
   port: number;
   load: () => PhoneAccess;
   save: (access: PhoneAccess) => void;
-  forced?: PhoneAccess;
+  /** From NEF_PHONE_ACCESS: when set, the access exactly, whatever is saved. */
+  forced?: PhoneAccess | null;
   /** Keeps the phone listener shut whatever is saved (accessBlockFromEnv): the reason, or null. */
   blocked?: string | null;
   /** Defaults to `allowedSource`; tests let loopback through to prove it still isn't "local". */
   allowSource?: (address: string | undefined, access: PhoneAccess) => boolean;
 }) {
-  const forced = deps.forced ?? NO_ACCESS;
+  const fromEnv = deps.forced ?? null;
+  const forced = fromEnv ?? NO_ACCESS;
   const allow = deps.allowSource ?? allowedSource;
   const blocked = deps.blocked ?? null;
   const effective = (): PhoneAccess => {
     if (blocked) return { ...NO_ACCESS };
+    if (fromEnv) return { ...fromEnv };
     const saved = deps.load();
     return { tailnet: saved.tailnet || forced.tailnet, lan: saved.lan || forced.lan };
   };

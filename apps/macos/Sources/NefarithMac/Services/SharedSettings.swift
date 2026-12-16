@@ -36,7 +36,8 @@ struct HubSettings: Decodable, Sendable {
     /// A chat server sent from a phone or a page, waiting for Confirm here (PendingChatCard).
     /// `device` is nil when a page in a browser on this Mac sent it.
     struct PendingChat: Decodable, Equatable, Sendable {
-        let value: ChatChoice
+        /// Nil: back to the hub's own chat model (its .env, or the default).
+        let value: ChatChoice?
         var device: String? = nil
         let deviceName: String?
         let at: String
@@ -44,7 +45,8 @@ struct HubSettings: Decodable, Sendable {
     let chatPending: PendingChat?
     /// Speech through a service outside the Mac (ElevenLabs), sent from a phone or a page (PendingSpeechCard).
     struct PendingSpeech: Decodable, Equatable, Sendable {
-        let value: String
+        /// Nil: back to the hub's own voice setting.
+        let value: String?
         var device: String? = nil
         let deviceName: String?
         let at: String

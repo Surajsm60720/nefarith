@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
 import { loadAgents } from "./agents.ts";
-import { createApp } from "./app.ts";
+import { createApp, trimInvisible } from "./app.ts";
 import { createAnthropic } from "./anthropic.ts";
 import { createSwitchableChat } from "./chat-backend.ts";
 import { loadConfig } from "./config.ts";
@@ -454,6 +454,11 @@ describe("fastify routes", () => {
     assert.deepEqual(await send({ content: "\u200b" }), [400, "content: has nothing visible in it"]);
     assert.deepEqual(await send({ content: " \u200b\u2060\ufeff\u200d \u3164 " }), [400, "content: has nothing visible in it"]);
     assert.deepEqual(await send({ content: "x".repeat(20_001) }), [400, "content: can be at most 20,000 characters"]);
+    // Trimming keeps emoji whole: a flag ends in tag characters, a heart in its variation selector.
+    const scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+    assert.equal(trimInvisible(`\u200b go ${scotland}\u200b `), `go ${scotland}`);
+    assert.equal(trimInvisible("❤️"), "❤️");
+    assert.equal(trimInvisible("\u200d👩‍💻\u200d"), "👩‍💻");
     const [badStatus, badInterrupt] = await send({ content: "hi", interrupted: { speechIds: "nope" } });
     assert.equal(badStatus, 400);
     assert.match(badInterrupt, /^interrupted\./);
@@ -507,7 +512,11 @@ describe("chat backend setting", () => {
     assert.equal(/key/i.test(JSON.stringify((settings.json() as { chat: unknown }).chat)), false);
     const keyed = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "m", apiKey: "sk-x" } } });
     assert.equal(keyed.statusCode, 400);
-    await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: null } });
+    // Back to the hub's own from a page is held too (it moves chats to another provider)…
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: null } })).json().chatPending, true);
+    assert.equal((await health()).chat.provider, "openai");
+    // …and from the Mac app it goes through.
+    await app.inject({ method: "PATCH", url: "/api/settings", headers: { "x-nef-client": "macos" }, payload: { chat: null } });
     assert.equal((await health()).chat.provider, "anthropic");
   });
 });

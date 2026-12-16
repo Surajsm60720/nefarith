@@ -12,7 +12,7 @@ import { macReplyBody, macRequests } from "./mac-requests.ts";
 import { fromNativeClient } from "./connectors/routes.ts";
 import { registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
 import { isLocalRequest, isLoopbackSocket, type PhoneAccess } from "./devices.ts";
-import { accessBlockFromEnv, accessFromEnv, createPhoneAccess, DEFAULT_PORT } from "./phone-access.ts";
+import { accessBlockFromEnv, accessFromEnv, createPhoneAccess, DEFAULT_PORT, unknownAccessWords } from "./phone-access.ts";
 import type { NetworkInterfaceInfo } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -110,15 +110,23 @@ const handoffBody = z.object({
 });
 /** Longest message, in characters. */
 const MESSAGE_MAX = 20_000;
-/** Spaces, control and format characters (zero-width space, joiners, BOM, direction marks) at either end of a message. */
-const EDGE_INVISIBLE = /^[\s\p{Cc}\p{Cf}]+|[\s\p{Cc}\p{Cf}]+$/gu;
+/**
+ * Spaces, control characters, and the zero-width and direction characters that show nothing (zero-width space,
+ * joiners, BOM, direction marks, soft hyphen) at either end of a message. Not every format character: emoji tag
+ * characters end a flag like 🏴󠁧󠁢󠁳󠁣󠁴󠁿, and cutting them breaks it.
+ */
+const EDGE_INVISIBLE = /^[\s\p{Cc}\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]+|[\s\p{Cc}\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]+$/gu;
+/** A message as kept: what shows nothing trimmed from either end. */
+export function trimInvisible(value: string): string {
+  return value.replace(EDGE_INVISIBLE, "");
+}
 /** Everything that shows nothing on its own: the above, variation selectors, the combining grapheme joiner, Hangul fillers. */
 const INVISIBLE = /[\s\p{Cc}\p{Cf}\uFE00-\uFE0F\u034F\u115F\u1160\u3164\uFFA0]/gu;
 const messageBody = z.object({
   // A message of nothing visible (a zero-width space) is refused before it costs a model call.
   content: z
     .string({ error: (issue) => (issue.input === undefined ? "required" : "must be text") })
-    .transform((value) => value.replace(EDGE_INVISIBLE, ""))
+    .transform(trimInvisible)
     .pipe(
       z
         .string()
@@ -394,13 +402,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     let patch = parsed.data;
     const held: PendingKey[] = [];
     const device = request.device?.id ?? null;
-    if (!native && patch.chat && db.settings.chatNeedsConfirm(patch.chat)) {
+    if (!native && patch.chat !== undefined && db.settings.chatNeedsConfirm(patch.chat)) {
       db.settings.holdChat(patch.chat, device);
       const { chat: _held, ...rest } = patch;
       patch = rest;
       held.push("chatPending");
     }
-    if (!native && patch.speech && db.settings.speechNeedsConfirm(patch.speech)) {
+    if (!native && patch.speech !== undefined && db.settings.speechNeedsConfirm(patch.speech)) {
       db.settings.holdSpeech(patch.speech, device);
       const { speech: _held, ...rest } = patch;
       patch = rest;
@@ -418,7 +426,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const names = held.map((key) => HELD_WHAT[key]);
     const what = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
     const flags = Object.fromEntries(held.map((key) => [key, true]));
-    return { ...result, ...flags, note: `${what[0]!.toUpperCase()}${what.slice(1)} ${names.length === 1 ? "waits" : "wait"} until you confirm in Settings on the Mac.` };
+    // Worded for a hub with the Mac app and one without (docs/self-hosting.md has the curl).
+    return { ...result, ...flags, note: `${what[0]!.toUpperCase()}${what.slice(1)} ${names.length === 1 ? "waits" : "wait"} for a confirm on the hub's own computer (Mac Settings, or the curl in docs/self-hosting.md).` };
   });
 
   /**
@@ -848,9 +857,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     blocked: accessBlockFromEnv(process.env.NEF_PHONE_ACCESS, deps.network?.phonePort !== undefined ? DEFAULT_PORT : cfg.port),
     allowSource: deps.network?.allowSource,
   });
+  const unknownAccess = unknownAccessWords(process.env.NEF_PHONE_ACCESS);
+  if (unknownAccess.length) console.warn(`NEF_PHONE_ACCESS: "${unknownAccess.join(", ")}" isn't lan, tailnet or off, so it's read as unset (Settings decides).`);
   app.addHook("onListen", async () => {
     const status = await phoneAccess.apply();
-    if (status.error) app.log.error(`Phone access: ${status.error}`);
+    if (status.error) console.error(`Phone access: ${status.error}`);
   });
   app.addHook("preClose", async () => phoneAccess.close());
   // Pairing and linked devices; unlinking one ends its event streams.

@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, it } from "vitest";
 import { isLocalRequest, type PhoneAccess } from "./devices.ts";
-import { accessBlockFromEnv, accessFromEnv, allowedSource, createPhoneAccess, sourceKind } from "./phone-access.ts";
+import { accessBlockFromEnv, accessFromEnv, allowedSource, createPhoneAccess, sourceKind, unknownAccessWords } from "./phone-access.ts";
 
 describe("which connections the phone listener takes", () => {
   it("knows the tailnet and the LAN by address", () => {
@@ -52,11 +52,18 @@ describe("which connections the phone listener takes", () => {
   });
 
   it("reads NEF_PHONE_ACCESS", () => {
-    assert.deepEqual(accessFromEnv(undefined), { tailnet: false, lan: false });
+    assert.equal(accessFromEnv(undefined), null);
+    assert.equal(accessFromEnv(" "), null);
     assert.deepEqual(accessFromEnv("tailnet"), { tailnet: true, lan: false });
     assert.deepEqual(accessFromEnv(" LAN , tailnet "), { tailnet: true, lan: true });
-    assert.deepEqual(accessFromEnv("everything"), { tailnet: false, lan: false });
     assert.deepEqual(accessFromEnv("off"), { tailnet: false, lan: false });
+    // Words it doesn't know: warned about, and read as unset.
+    for (const value of ["everything", "on", "1", "lan,on"]) {
+      assert.equal(accessFromEnv(value), null, value);
+      assert.ok(unknownAccessWords(value).length, value);
+      assert.match(accessBlockFromEnv(value, 8899) ?? "", /port 8899/, value);
+    }
+    assert.deepEqual(unknownAccessWords("tailnet, lan"), []);
   });
 
   it("keeps phones out with NEF_PHONE_ACCESS=off, or on another port unless it's set", () => {
@@ -171,6 +178,9 @@ describe("phone listener", () => {
     const still = await access.set({ tailnet: false, lan: false });
     assert.deepEqual([still.tailnet, still.lan, still.forced], [true, false, { tailnet: true, lan: false }]);
     assert.equal(still.listening, "network");
+    // Set from the environment, it is the access exactly: a saved "lan" (a copied data folder) doesn't add to it.
+    const more = await access.set({ tailnet: true, lan: true });
+    assert.deepEqual([more.tailnet, more.lan], [true, false]);
   });
 
   it("says why when the port is taken", async () => {

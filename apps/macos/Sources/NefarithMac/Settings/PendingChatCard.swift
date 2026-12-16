@@ -99,7 +99,7 @@ struct PendingChatCard: View {
             summary: Self.summary(pending),
             note: "Chats keep going to the model you use now until you confirm. Confirm only if you set this up yourself."
         ) {
-            if let address = pending.value.baseUrl {
+            if let address = pending.value?.baseUrl {
                 Text(address)
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
@@ -108,7 +108,7 @@ struct PendingChatCard: View {
         } decide: { confirm in
             try await SharedSettings.decidePending("chat", confirm: confirm, at: pending.at)
             // Confirmed: this Mac's own chat settings follow, so it stays the pick here too.
-            if confirm { _ = model.llm.adopt(pending.value) }
+            if confirm, let value = pending.value { _ = model.llm.adopt(value) }
             await reload()
         }
         .id(pending.at)
@@ -118,7 +118,8 @@ struct PendingChatCard: View {
     /// cloud, "Suraj's iPhone wants chats to go to OpenAI (gpt-5)."
     nonisolated static func summary(_ pending: HubSettings.PendingChat) -> String {
         let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
-        let what: String = switch pending.value.provider {
+        guard let value = pending.value else { return "\(who) wants chats to go back to the hub's own chat model." }
+        let what: String = switch value.provider {
         case "ollama": "Ollama"
         case "lmstudio": "LM Studio"
         case "anthropic": "Anthropic"
@@ -127,8 +128,8 @@ struct PendingChatCard: View {
         case "gemini": "Gemini"
         default: "a custom server"
         }
-        let model = pending.value.model.map { " (\($0))" } ?? ""
-        return pending.value.baseUrl == nil ? "\(who) wants chats to go to \(what)\(model)." : "\(who) wants chats to go to \(what)\(model) at this address:"
+        let model = value.model.map { " (\($0))" } ?? ""
+        return value.baseUrl == nil ? "\(who) wants chats to go to \(what)\(model)." : "\(who) wants chats to go to \(what)\(model) at this address:"
     }
 }
 
@@ -155,7 +156,8 @@ struct PendingSpeechCard: View {
     /// "Suraj's iPhone wants her replies spoken by ElevenLabs. The words of every reply would go to ElevenLabs."
     nonisolated static func summary(_ pending: HubSettings.PendingSpeech) -> String {
         let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
-        let service = pending.value == "elevenlabs" ? "ElevenLabs" : pending.value
+        guard let value = pending.value else { return "\(who) wants her replies spoken by the hub's own voice setting, which is ElevenLabs." }
+        let service = value == "elevenlabs" ? "ElevenLabs" : value
         return "\(who) wants her replies spoken by \(service). The words of every reply would go to \(service)."
     }
 }

@@ -41,6 +41,8 @@ struct LaunchSecretsTests {
         #expect(PendingChatCard.summary(unnamed) == "A paired phone wants chats to go to Ollama at this address:")
         let cloud = HubSettings.PendingChat(value: ChatChoice(provider: "openai", model: "gpt-5", baseUrl: nil), device: "d1", deviceName: "Suraj's iPhone", at: "t")
         #expect(PendingChatCard.summary(cloud) == "Suraj's iPhone wants chats to go to OpenAI (gpt-5).")
+        let reset = HubSettings.PendingChat(value: nil, device: "d1", deviceName: "Suraj's iPhone", at: "t")
+        #expect(PendingChatCard.summary(reset) == "Suraj's iPhone wants chats to go back to the hub's own chat model.")
     }
 
     @Test func aPhonesSwitchTurnedOnIsDescribedAndRead() throws {
