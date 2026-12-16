@@ -179,10 +179,9 @@ export function toolResultReport(outcomes: MacOutcome[]): { content: string; sta
 }
 
 /** A now_playing the Mac answered, with its words. */
-export function nowPlayingDone(outcomes: readonly MacOutcome[]): boolean {
+function nowPlayingDone(outcomes: readonly MacOutcome[]): boolean {
   return outcomes.some((outcome) => outcome.action.type === "system" && outcome.action.op === "now_playing" && outcome.result?.status === "done" && Boolean(outcome.result.detail));
 }
-
 
 /** Why an action didn't happen, in her context's words. */
 export function resultWords(result: MacResult | null, action?: MacAction): string {
@@ -204,7 +203,7 @@ export function resultWords(result: MacResult | null, action?: MacAction): strin
   }
 }
 
-export type SpeakerTurnInput = {
+type SpeakerTurnInput = {
   /** When the owner's turn began (performance.now()), for the reply's phase timings; defaults to this speaker's start. */
   startedAt?: number;
   thread: Thread;
@@ -305,7 +304,7 @@ export function forClient(message: Message) {
  * task analyzer; the rest think a little only on long or code-heavy messages (anthropic.ts planThinking).
  * Every companion notices an ask for a better or cheaper model, so she can say plainly there is one.
  */
-export function thinkingFor(args: {
+function thinkingFor(args: {
   speaker: Pick<AgentRecord, "id" | "readsTasks">;
   content: string;
   arrival?: Pick<Arrival, "reason" | "calledByOwner">;
@@ -335,7 +334,7 @@ export function modelName(model: string): string {
  * The hub's note when the owner asks for a better or cheaper model: there is one model for every
  * reply, said plainly in her own words, then she answers what they asked.
  */
-export function modelAskNote(ask: "best" | "cheap" | undefined, model: string): string {
+function modelAskNote(ask: "best" | "cheap" | undefined, model: string): string {
   if (!ask) return "";
   const name = modelName(model);
   return ask === "best"
@@ -1582,5 +1581,3 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
   };
 }
-
-export type SpeakerTurn = ReturnType<typeof createSpeakerTurn>;

@@ -25,7 +25,7 @@ export const panelsInput = withAliases(
 );
 
 /** Dashboards read per call, at most (their JSON can be large). */
-export const MAX_DASHBOARDS = 20;
+const MAX_DASHBOARDS = 20;
 /** Panels whose queries are run. */
 const MAX_PANELS = 3;
 /** Queries run per panel. */
@@ -92,9 +92,9 @@ function builtins(range: RangeId | undefined): Record<string, string> {
 }
 
 /** Regex metacharacters escaped, as Grafana does for a multi-value or include-all variable. */
-export const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Safe inside a PromQL double-quoted string: backslashes and quotes escaped. */
-export const promString = (value: string) => value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const promString = (value: string) => value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 const NAME = String.raw`(?:\$\{(\w+)(?::[^}]*)?\}|\$(\w+)|\[\[(\w+)(?::[^\]]*)?\]\])`;
 
 /**
@@ -137,7 +137,7 @@ export function fillVariables(expr: string, variables: Map<string, Variable>, ra
 }
 
 /** How well a panel matches the words: its title counts most, its queries a little. */
-export function scorePanel(title: string, exprs: string[], words: { word: string; terms: string[] }[]): number {
+function scorePanel(title: string, exprs: string[], words: { word: string; terms: string[] }[]): number {
   const lowerTitle = title.toLowerCase();
   const lowerExpr = exprs.join(" ").toLowerCase();
   let score = 0;
@@ -161,7 +161,7 @@ const datasourceUid = (source: Datasource, variables: Map<string, Variable>, ran
   return filled.includes("$") ? undefined : filled;
 };
 
-export type PanelDeps = {
+type PanelDeps = {
   /** GET a Grafana API path that must succeed. */
   getJson(path: string, params?: Record<string, string>): Promise<unknown>;
   /** Prometheus through the proxy for a data source uid; undefined is the default Prometheus data source. */

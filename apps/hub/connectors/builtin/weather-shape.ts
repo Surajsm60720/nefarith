@@ -57,7 +57,7 @@ export const DAILY_VARS = [
   "wind_direction_10m_dominant",
 ];
 
-export type Series = { [key: string]: unknown } | undefined;
+type Series = { [key: string]: unknown } | undefined;
 export const num = (series: Series, key: string, index: number): number | null => {
   const list = series?.[key];
   const value = Array.isArray(list) ? list[index] : undefined;
@@ -68,7 +68,7 @@ const str = (series: Series, key: string, index: number): string | null => {
   return Array.isArray(list) && typeof list[index] === "string" ? (list[index] as string) : null;
 };
 
-export type Hour = {
+type Hour = {
   time: string;
   temp: number | null;
   feels: number | null;
@@ -113,7 +113,7 @@ export type Day = {
   pressure: number | null;
 };
 
-export function hoursOf(forecast: Forecast): Hour[] {
+function hoursOf(forecast: Forecast): Hour[] {
   const series = forecast.hourly;
   return (series?.time ?? []).map((time, index) => ({
     time,
@@ -135,7 +135,7 @@ export function hoursOf(forecast: Forecast): Hour[] {
   }));
 }
 
-export function daysOf(forecast: Forecast, hours: Hour[] = hoursOf(forecast)): Day[] {
+function daysOf(forecast: Forecast, hours: Hour[] = hoursOf(forecast)): Day[] {
   const series = forecast.daily;
   return (series?.time ?? []).map((date, index) => {
     const own = hours.filter((hour) => hour.time.startsWith(date));
@@ -177,8 +177,8 @@ export function localNow(forecast: Forecast): string {
 
 export const FIELDS = ["temperature", "feels_like", "rain", "snow", "cloud", "humidity", "wind", "uv", "visibility", "pressure", "sun", "daylight"] as const;
 export type Field = (typeof FIELDS)[number];
-export const DEFAULT_HOUR_FIELDS: Field[] = ["temperature", "rain", "wind"];
-export const DEFAULT_DAY_FIELDS: Field[] = ["temperature", "rain", "wind", "sun"];
+const DEFAULT_HOUR_FIELDS: Field[] = ["temperature", "rain", "wind"];
+const DEFAULT_DAY_FIELDS: Field[] = ["temperature", "rain", "wind", "sun"];
 
 const rainText = (chance: number | null, mm: number) => {
   const amount = mm >= 0.1 ? ` ${tenth(mm)} mm` : "";
@@ -188,7 +188,7 @@ const windText = (wind: number | null, gusts: number | null, direction: number |
   wind === null ? "" : `wind ${Math.round(wind)} km/h${direction !== null && wind >= 6 ? ` ${COMPASS[compassIndex(direction)]}` : ""}${gusts !== null && gusts >= wind + 10 ? `, gusts ${Math.round(gusts)}` : ""}`;
 
 /** One hour as a short line, with the fields asked for. */
-export function hourLine(hour: Hour, fields: readonly Field[]): string {
+function hourLine(hour: Hour, fields: readonly Field[]): string {
   const parts: string[] = [];
   for (const field of fields) {
     if (field === "temperature") parts.push(deg(hour.temp));
@@ -207,7 +207,7 @@ export function hourLine(hour: Hour, fields: readonly Field[]): string {
 }
 
 /** One day as a short line, with the fields asked for. */
-export function dayLine(day: Day, fields: readonly Field[]): string {
+function dayLine(day: Day, fields: readonly Field[]): string {
   const parts: string[] = [];
   for (const field of fields) {
     if (field === "temperature") parts.push(`${deg(day.low)} to ${deg(day.high)}`);
@@ -258,7 +258,7 @@ function outsideScore(hour: Hour): number {
 }
 
 /** The best two hours in a row to be outside (a walk, a run), in daylight. */
-export function bestTimeOutside(hours: Hour[], today: string) {
+function bestTimeOutside(hours: Hour[], today: string) {
   let best: { from: Hour; to: Hour; score: number } | null = null;
   for (let index = 0; index + 1 < hours.length; index += 1) {
     const [a, b] = [hours[index]!, hours[index + 1]!];
@@ -275,7 +275,7 @@ export function bestTimeOutside(hours: Hour[], today: string) {
 }
 
 /** Summary over an hours window. */
-export function summarizeHours(hours: Hour[], days: Day[], fields: readonly Field[], today: string) {
+function summarizeHours(hours: Hour[], days: Day[], fields: readonly Field[], today: string) {
   const temps = hours.filter((hour) => hour.temp !== null);
   const warmest = temps.reduce<Hour | null>((best, hour) => (!best || hour.temp! > best.temp! ? hour : best), null);
   const coldest = temps.reduce<Hour | null>((best, hour) => (!best || hour.temp! < best.temp! ? hour : best), null);
@@ -335,7 +335,7 @@ function outsideDayScore(day: Day): number {
 }
 
 /** Summary over a days window. */
-export function summarizeDays(days: Day[], fields: readonly Field[], today: string) {
+function summarizeDays(days: Day[], fields: readonly Field[], today: string) {
   const name = (day: Day) => relativeDay(day.date, today);
   const warmest = days.reduce<Day | null>((best, day) => (day.high !== null && (!best || day.high > best.high!) ? day : best), null);
   const coldest = days.reduce<Day | null>((best, day) => (day.low !== null && (!best || day.low < best.low!) ? day : best), null);
@@ -376,7 +376,7 @@ export function summarizeDays(days: Day[], fields: readonly Field[], today: stri
 export type Place = { name: string; phrase: string; latitude: number; longitude: number; timezone: string };
 
 /** The answer for "now": current values, then the next three hours' rain. */
-export function shapeNow(place: Place, forecast: Forecast, fields: readonly Field[]) {
+function shapeNow(place: Place, forecast: Forecast, fields: readonly Field[]) {
   const current = forecast.current ?? {};
   const value = (key: string) => (typeof current[key] === "number" && Number.isFinite(current[key]) ? (current[key] as number) : null);
   const temp = whole(value("temperature_2m"));
@@ -418,9 +418,9 @@ export function shapeNow(place: Place, forecast: Forecast, fields: readonly Fiel
  * What an answer may take, measured the way the gateway writes it (JSON indented by 2, wrapped
  * and capped at 4,000 characters), with room for the wrapper.
  */
-export const CAP = 3_700;
+const CAP = 3_700;
 const ROWS_NOTE = "Some rows were left out to keep this short; the summary covers every hour or day.";
-export const sizeOf = (answer: unknown) => JSON.stringify(answer, null, 2).length;
+const sizeOf = (answer: unknown) => JSON.stringify(answer, null, 2).length;
 
 /** Rows past the cap are thinned (every other one), never cut off the end silently. */
 function fit<T extends Record<string, unknown>>(answer: T, rowsKey: string): T {
@@ -436,7 +436,7 @@ function fit<T extends Record<string, unknown>>(answer: T, rowsKey: string): T {
 }
 
 /** What to pass for more than the default window, said in an answer that has no `when`. */
-export const FOR_MORE =
+const FOR_MORE =
   'This covers today, with a 7-day outlook in summary.outlook. For a closer look at other times pass "when": "next 7 days", "this weekend", "tomorrow", "Saturday 6pm", "next 15 days".';
 
 /**
@@ -444,7 +444,7 @@ export const FOR_MORE =
  * week?" is answered even when she leaves `when` out: rain days with their chance, and the range
  * of highs and lows.
  */
-export function weekOutlook(allDays: Day[], today: string) {
+function weekOutlook(allDays: Day[], today: string) {
   const days = allDays.filter((day) => day.date > today).slice(0, 7);
   if (!days.length) return undefined;
   const name = (day: Day) => relativeDay(day.date, today);
@@ -575,7 +575,7 @@ function sayDays(place: Place, label: string, days: Day[], summary: Record<strin
 }
 
 /** The numbers a comparison weighs, for one window. */
-export function windowNumbers(forecast: Forecast, window: Window) {
+function windowNumbers(forecast: Forecast, window: Window) {
   const hours = hoursOf(forecast);
   if (window.kind === "days") {
     const days = daysOf(forecast, hours).filter((day) => window.dates.includes(day.date));

@@ -35,10 +35,10 @@ const oneLine = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\r\
 /** A Gmail message id: hex. */
 const messageId = z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/, "isn't a Gmail message id");
 
-export const summaryInput = z.object({ hours: z.number().int().min(1).max(168).optional(), limit: z.number().int().min(1).max(25).optional() }).strict();
-export const searchInput = z.object({ query: oneLine(300), limit: z.number().int().min(1).max(25).optional() }).strict();
-export const readInput = z.object({ id: messageId }).strict();
-export const draftInput = z
+const summaryInput = z.object({ hours: z.number().int().min(1).max(168).optional(), limit: z.number().int().min(1).max(25).optional() }).strict();
+const searchInput = z.object({ query: oneLine(300), limit: z.number().int().min(1).max(25).optional() }).strict();
+const readInput = z.object({ id: messageId }).strict();
+const draftInput = z
   .object({
     to: oneLine(500).optional(),
     subject: oneLine(250),
@@ -216,13 +216,13 @@ export function createGmailConnector(deps: GoogleDeps = { fetch: guardedFetch, n
 }
 
 /** "Draft a reply to alex@example.com: “Re: Dinner”." */
-export function draftSummary(input: DraftInput): string {
+function draftSummary(input: DraftInput): string {
   const subject = `“${clip(input.subject, 80)}”`;
   if (input.replyTo) return input.to ? `Draft a reply to ${clip(input.to, 80)}: ${subject}.` : `Draft a reply: ${subject}.`;
   return input.to ? `Draft an email to ${clip(input.to, 80)}: ${subject}.` : `Draft an email: ${subject}.`;
 }
 
-export function headerOf(part: Part | undefined, name: string): string {
+function headerOf(part: Part | undefined, name: string): string {
   const found = part?.headers?.find((header) => header.name?.toLowerCase() === name.toLowerCase());
   return found?.value?.trim() ?? "";
 }
@@ -285,7 +285,7 @@ function attachmentNames(part: Part | undefined, out: string[] = []): string[] {
 }
 
 /** The first text/plain part, else text/html turned into text; quoted history dropped, capped. */
-export function bodyText(payload: Part | undefined): { text: string; cut: boolean } {
+function bodyText(payload: Part | undefined): { text: string; cut: boolean } {
   const plain = findPart(payload, "text/plain");
   const html = plain ? undefined : findPart(payload, "text/html");
   const chosen = plain ?? html;
@@ -324,7 +324,7 @@ function decodeData(data: string, charset: string): string {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'", hellip: "…", mdash: "—", ndash: "–", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", copy: "©", reg: "®", trade: "™", bull: "•", middot: "·", zwnj: "", zwj: "" };
 
-export function decodeEntities(text: string): string {
+function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (whole, name: string) => {
     if (name[0] === "#") {
       const code = name[1]?.toLowerCase() === "x" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
@@ -380,7 +380,7 @@ export function encodeHeader(value: string): string {
 }
 
 /** A header value on one line: CR and LF (and any other control character) become spaces. */
-export const oneHeaderLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+const oneHeaderLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 
 /** An address list split on its commas, never inside quotes ("Doe, Jane" <jane@example.com>) or angle brackets. */
 export function splitAddresses(value: string): string[] {

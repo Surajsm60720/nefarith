@@ -15,11 +15,11 @@ import type { ConnectorAction, ConnectorAdapter, ConnectorManifest, PluginInfo }
  * than 50 rows; or put instructions to her in its words.
  */
 
-export const MANIFEST_FORMAT = 1;
+const MANIFEST_FORMAT = 1;
 /** The most a file may be, as text. */
-export const MANIFEST_MAX_BYTES = 64 * 1024;
+const MANIFEST_MAX_BYTES = 64 * 1024;
 export const MAX_ROWS = 50;
-export const MAX_ACTIONS = 12;
+const MAX_ACTIONS = 12;
 const NAME_MAX = 40;
 const DESCRIPTION_MAX = 160;
 const ACTION_DESCRIPTION_MAX = 240;
@@ -218,7 +218,7 @@ function pieces(template: string): Piece[] | null {
 
 export type OtherConnector = { id: string; name: string; secretKeys: string[] };
 
-export type CheckedManifest = { ok: true; spec: ManifestSpec } | { ok: false; errors: string[] };
+type CheckedManifest = { ok: true; spec: ManifestSpec } | { ok: false; errors: string[] };
 
 /** Every way two connectors' tokens could be mixed up: the hub's env name and the Mac's Keychain name. */
 function secretIdentities(id: string, key: string): string[] {
@@ -536,7 +536,7 @@ export function typedAddressProblem(raw: string): string | null {
 // Running it
 
 /** The action's inputs whose words she chooses (free text: a string without fixed choices). Numbers, yes/no and choices aren't. */
-export function wordsSent(action: Pick<ActionSpec, "params">): string[] {
+function wordsSent(action: Pick<ActionSpec, "params">): string[] {
   return Object.entries(action.params)
     .filter(([, param]) => param.type === "string" && !param.enum?.length)
     .map(([name]) => name);

@@ -10,23 +10,23 @@ import { z } from "zod";
  * hub machine's .env, and reach the hub only as environment variables.
  */
 
-export const SPEECH_ENGINES = ["qwen", "elevenlabs"] as const;
+const SPEECH_ENGINES = ["qwen", "elevenlabs"] as const;
 /** "kokoro" was a speech engine until 10 Dec 2026: a saved or sent "kokoro" means the local voices ("qwen") now. */
 function currentSpeech(value: unknown): unknown {
   return typeof value === "string" && value.trim().toLowerCase() === "kokoro" ? "qwen" : value;
 }
 /** Bounds and default of the voice clip cache on disk, in MB (`voiceCacheMB`). */
-export const VOICE_CACHE_MB = { min: 32, max: 8192, default: 512 } as const;
-export const APPEARANCES = ["system", "light", "dark"] as const;
+const VOICE_CACHE_MB = { min: 32, max: 8192, default: 512 } as const;
+const APPEARANCES = ["system", "light", "dark"] as const;
 /** "Let her control apps and windows" (open_app, control_window, arrange_windows and the hub's own command reading). */
-export const BRIDGE_STATES = ["on", "off"] as const;
+const BRIDGE_STATES = ["on", "off"] as const;
 /** Master switch for connectors (outside data she can read). Each connector is still off on its own. */
-export const CONNECTOR_STATES = ["on", "off"] as const;
+const CONNECTOR_STATES = ["on", "off"] as const;
 /**
  * Screen and camera questions (capture.ts): she may look when the owner asks. Off by default; only the
  * Mac app may turn either on (app.ts), any surface may turn it off.
  */
-export const LOOK_STATES = ["on", "off"] as const;
+const LOOK_STATES = ["on", "off"] as const;
 /**
  * What language the companions reply in. `auto` follows each message (English,
  * or Japanese when the owner writes in Japanese); `en` stays in English; `jp`
@@ -41,13 +41,13 @@ export function newThreadLocale(language: ReplyLanguage): "en" | "jp" {
   return language === "jp" ? "jp" : "en";
 }
 /** Who the companions chat through. Everything but Anthropic speaks the OpenAI chat API (openai-compat.ts). */
-export const CHAT_PROVIDERS = ["anthropic", "openai", "openrouter", "gemini", "ollama", "lmstudio", "custom"] as const;
+const CHAT_PROVIDERS = ["anthropic", "openai", "openrouter", "gemini", "ollama", "lmstudio", "custom"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
 /**
  * Providers whose server address may be set. The named clouds always go to
  * their own address, so a changed setting can never send their key elsewhere.
  */
-export const CHAT_ADDRESSABLE: readonly ChatProvider[] = ["ollama", "lmstudio", "custom"];
+const CHAT_ADDRESSABLE: readonly ChatProvider[] = ["ollama", "lmstudio", "custom"];
 
 const modelId = z.string().trim().min(1).max(200).regex(/^[^\s]+$/, "a model id has no spaces");
 const httpUrl = z
@@ -84,7 +84,7 @@ const chatChoiceShape = z
  * A `deepModel` from before every reply ran on one model (9 Dec 2026) is dropped, not refused:
  * a stored choice, or an older app sending one, keeps working on its one model.
  */
-export const chatChoice = z.preprocess((value) => {
+const chatChoice = z.preprocess((value) => {
   if (!value || typeof value !== "object" || Array.isArray(value) || !("deepModel" in value)) return value;
   const { deepModel: _dropped, ...rest } = value as Record<string, unknown>;
   return rest;
@@ -113,9 +113,9 @@ export const settingsPatch = z
   })
   .partial()
   .strict();
-export type SettingsPatch = z.infer<typeof settingsPatch>;
+type SettingsPatch = z.infer<typeof settingsPatch>;
 
-export type SettingKey = keyof Required<SettingsPatch>;
+type SettingKey = keyof Required<SettingsPatch>;
 export type SettingSource = "owner" | "env" | "default";
 export type Resolved<T> = { value: T; source: SettingSource };
 export type Settings = {
@@ -132,7 +132,7 @@ export type Settings = {
   voiceCacheMB: Resolved<number>;
 };
 
-export type SettingsEnv = {
+type SettingsEnv = {
   speech?: string;
   /** NEF_CHAT_PROVIDER, NEF_CHAT_MODEL, NEF_CHAT_BASE_URL (a hub run from .env). */
   chatProvider?: string;
@@ -283,5 +283,3 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     },
   };
 }
-
-export type SettingsStore = ReturnType<typeof createSettingsStore>;

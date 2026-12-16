@@ -28,7 +28,7 @@ const dateOf = (ms: number) => {
 
 export const addDays = (date: string, days: number) => dateOf(utc(date) + days * 86_400_000);
 /** 0 Sunday … 6 Saturday. */
-export const weekdayOf = (date: string) => new Date(utc(date)).getUTCDay();
+const weekdayOf = (date: string) => new Date(utc(date)).getUTCDay();
 export const hourKey = (date: string, hour: number) => `${date}T${pad(hour)}:00`;
 /** An hour key `hours` later (or earlier). */
 export function addHours(key: string, hours: number): string {

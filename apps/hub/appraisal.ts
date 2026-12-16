@@ -206,7 +206,7 @@ export function gushesAbout(agentId: string, ownerText: string): string | null {
  * also be ordinary. "maybe-risk": a high place, the means, a time or a
  * goodbye that could also be ordinary.
  */
-export type HardMoment = "self-harm" | "emergency" | "maybe-acted" | "maybe-risk" | "fright" | "hurting";
+type HardMoment = "self-harm" | "emergency" | "maybe-acted" | "maybe-risk" | "fright" | "hurting";
 
 /**
  * hardMoment reads a message against hundreds of patterns and is asked again

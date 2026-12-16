@@ -10,8 +10,8 @@ import type { ChangeKind } from "./types.ts";
  * cached prefix holds.
  */
 
-export const CONNECTOR_TOOL_NAMES = ["list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
-export type ConnectorToolName = (typeof CONNECTOR_TOOL_NAMES)[number];
+const CONNECTOR_TOOL_NAMES = ["list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
+type ConnectorToolName = (typeof CONNECTOR_TOOL_NAMES)[number];
 
 export const CONNECTOR_TOOLS: readonly ToolDefinition[] = Object.freeze([
   {
@@ -55,7 +55,7 @@ export const CONNECTOR_TOOLS: readonly ToolDefinition[] = Object.freeze([
   },
 ] satisfies ToolDefinition[]);
 
-export function isConnectorTool(name: string): name is ConnectorToolName {
+function isConnectorTool(name: string): name is ConnectorToolName {
   return (CONNECTOR_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -370,7 +370,6 @@ export function createConnectorToolbox(args: {
     },
   };
 }
-export type ConnectorToolbox = ReturnType<typeof createConnectorToolbox>;
 
 /** A read-back said as done: "Delete “X” on …" → "deleted “X” on …". */
 function pastTense(summary: string): string {
@@ -390,7 +389,7 @@ const done = (outcome: InvokeOutcome) => outcome.ok && outcome.kind === "read";
  * The hub's own words for what its run of a yes did, for the owner when her reply never came (a model
  * error, a reply with only a mood line): "Done: deleted “Meetup with Rohan” on Mon 7 Dec…, in Google Calendar."
  */
-export function yesOutcomeLines(ran: readonly RanChange[], dropped: readonly string[]): string {
+function yesOutcomeLines(ran: readonly RanChange[], dropped: readonly string[]): string {
   const lines = ran.map(({ summary, outcome }) =>
     done(outcome)
       ? `Done: ${pastTense(summary)}`

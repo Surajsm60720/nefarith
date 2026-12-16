@@ -73,7 +73,7 @@ export function ftsQuery(text: string, maxTerms = 8): string | null {
 }
 
 /** Preference keys the prompt suggests. Near misses ("music.like", "Food Avoids") collapse onto these. */
-export const SUGGESTED_KEYS = [
+const SUGGESTED_KEYS = [
   "name",
   "pronouns",
   "music.likes",
@@ -97,7 +97,7 @@ export function isListKey(key: string | null | undefined): boolean {
  * The last part of a key that collects rows, singular or plural: a second
  * allergy never archives the first.
  */
-export const LIST_KEY_SEGMENTS = [
+const LIST_KEY_SEGMENTS = [
   ...["like", "dislike", "hate", "love", "favorite", "favourite", "avoid"].flatMap((word) => [word, `${word}s`]),
   "allergy",
   "allergies",
@@ -152,7 +152,7 @@ function ensureColumn(db: DatabaseSync, column: string, ddl: string) {
 const COLUMNS = `id, content, kind, status, COALESCE(key, pending_key) AS key, agent_id, thread_id, created_at, updated_at, previous_content, corrected_at`;
 const M_COLUMNS = `m.id, m.content, m.kind, m.status, COALESCE(m.key, m.pending_key) AS key, m.agent_id, m.thread_id, m.created_at, m.updated_at, m.previous_content, m.corrected_at`;
 
-export type MemoryInput = {
+type MemoryInput = {
   content: string;
   kind?: MemoryKind;
   status?: "active" | "proposed";
@@ -252,7 +252,7 @@ export function sameGist(a: string, b: string): boolean {
   return left.length > 0 && left === gist(b);
 }
 
-export type MemoryPatch = {
+type MemoryPatch = {
   content?: string;
   kind?: MemoryKind;
   key?: string | null;
@@ -267,7 +267,7 @@ export type MemoryUpdateResult =
 /** A write that can't be kept as asked (a short name that isn't one); the message says why. */
 export class MemoryRejected extends Error {}
 
-export const RECALL_CAPS = { preferences: 12, tasks: 8, matches: 5, developments: 2 } as const;
+const RECALL_CAPS = { preferences: 12, tasks: 8, matches: 5, developments: 2 } as const;
 
 export function createMemoryStore(db: DatabaseSync) {
   db.exec(`

@@ -40,7 +40,7 @@ export function num(raw: unknown): number | string | null {
 }
 
 /** Labels without `__name__`, values clipped, at most 8. */
-export function labelsOf(metric: unknown): Record<string, string> {
+function labelsOf(metric: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (!metric || typeof metric !== "object") return out;
   for (const [key, value] of Object.entries(metric as Record<string, unknown>)) {

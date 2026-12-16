@@ -22,7 +22,7 @@ import { createTouchPrerender, type PrerenderDeps } from "./touch-prerender.ts";
 
 export { TOUCH_KINDS, type TouchKind } from "./stage-touch-lines.ts";
 
-export function isTouchKind(value: unknown): value is TouchKind {
+function isTouchKind(value: unknown): value is TouchKind {
   return typeof value === "string" && (TOUCH_KINDS as readonly string[]).includes(value);
 }
 
@@ -105,8 +105,7 @@ export function parseTouchClipId(id: string): TouchClip | null {
  * purpose (she was mid-reply), or it failed. The page or the app reports it
  * (`POST /api/stage/touch-result`), so the hub's log shows every line's fate.
  */
-export const TOUCH_OUTCOMES = ["played", "skipped", "failed"] as const;
-export type TouchOutcome = (typeof TOUCH_OUTCOMES)[number];
+const TOUCH_OUTCOMES = ["played", "skipped", "failed"] as const;
 
 const TouchResultBody = z.object({
   /** The clip id or its path; absent when no line was fetched. */
@@ -119,14 +118,14 @@ const TouchResultBody = z.object({
   ms: z.number().int().min(0).max(600_000).optional(),
 });
 
-export type TouchResult = z.infer<typeof TouchResultBody> & { at: number; from: "phone" | "mac" };
+type TouchResult = z.infer<typeof TouchResultBody> & { at: number; from: "phone" | "mac" };
 
 /** Kept for `GET /api/stage/touch-results`, newest last. */
 const RESULTS_KEPT = 500;
 
 const fromOf = (request: FastifyRequest): "phone" | "mac" => (request.device?.id ? "phone" : "mac");
 
-export type StageTouchDeps = {
+type StageTouchDeps = {
   agents: Map<AgentId, AgentRecord>;
   speech: SpeechJobs;
   speechCache: ReturnType<typeof createSpeechCache>;

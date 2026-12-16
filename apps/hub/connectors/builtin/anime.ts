@@ -10,7 +10,7 @@ import { guardedFetch, reachError, type FetchLike } from "./http.ts";
  */
 
 /** The statuses she uses, the same for both services. */
-export const LIST_STATUSES = ["watching", "planning", "completed", "paused", "dropped", "rewatching"] as const;
+const LIST_STATUSES = ["watching", "planning", "completed", "paused", "dropped", "rewatching"] as const;
 export type ListStatus = (typeof LIST_STATUSES)[number];
 
 export const emptyInput = z.object({}).strict();
@@ -180,7 +180,7 @@ export function createReadCache(now: () => number) {
 }
 
 /** The gateway stops a call after 10 s; a wait is only worth it when the retry still fits. */
-export const MAX_WAIT_MS = 5_000;
+const MAX_WAIT_MS = 5_000;
 
 /**
  * Paces requests to one service: reads `X-RateLimit-Limit` / `X-RateLimit-Remaining` from each
@@ -230,7 +230,7 @@ export function createPacer(name: string, deps: Pick<HttpDeps, "now" | "sleep">)
     busy,
   };
 }
-export type Pacer = ReturnType<typeof createPacer>;
+type Pacer = ReturnType<typeof createPacer>;
 
 /**
  * One request under the pacer: a 429 is waited out once when the wait fits in what's left of

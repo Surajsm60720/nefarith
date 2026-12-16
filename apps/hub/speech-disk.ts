@@ -25,7 +25,7 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const OWN_FILE = /^[0-9a-f]{40}\.clip(\.\d+\.tmp)?$/;
 
 /** Saved lines per companion and spoken language, read from each clip's key (`touch.<companion>.…:<lang>:…`). */
-export type SpeechDiskGroup = { agentId: string; lang: string; clips: number; bytes: number };
+type SpeechDiskGroup = { agentId: string; lang: string; clips: number; bytes: number };
 
 type Header = Omit<SpeechResult, "audio"> & { key: string };
 

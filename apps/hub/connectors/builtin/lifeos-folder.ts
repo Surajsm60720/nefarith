@@ -27,7 +27,7 @@ const LIST_MAX = 2000;
 
 /** `<uuid>.json`: an intent or a receipt (LifeOS may write the id in either case). Anything else, `*.tmp` included, is skipped. */
 const INTENT_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i;
-export type IntentBox = "pending" | "applied" | "rejected";
+type IntentBox = "pending" | "applied" | "rejected";
 
 export const FOLDER_WORDS = {
   noFolder: "LifeOS has no folder yet. The owner picks the folder LifeOS syncs to in the Mac app, under Settings › Connections › LifeOS.",
@@ -85,7 +85,7 @@ async function innerDir(folder: string, parts: readonly string[]): Promise<strin
   return path;
 }
 
-export type PlainFile = { text: string; stat: Stats };
+type PlainFile = { text: string; stat: Stats };
 
 /**
  * A plain file in the folder (or a folder below it), read without following a link and without waiting on a
@@ -145,7 +145,7 @@ export async function placeholderOnly(folder: string, name: string): Promise<boo
   }
 }
 
-export type IntentEntry = { id: string; name: string; mtimeMs: number };
+type IntentEntry = { id: string; name: string; mtimeMs: number };
 
 /** The `<uuid>.json` files in one intents folder, newest first. Links, folders and anything else are skipped. */
 export async function listIntents(folder: string, box: IntentBox): Promise<IntentEntry[]> {

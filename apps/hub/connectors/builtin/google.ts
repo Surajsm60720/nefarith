@@ -12,7 +12,7 @@ import { requestJson, type FetchLike } from "./http.ts";
 export const GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo";
 export const GOOGLE_SCOPE = (name: string) => `https://www.googleapis.com/auth/${name}`;
 /** Who signed in: `sub`, `email`, `name`, `picture`. */
-export const IDENTITY_SCOPES = ["openid", "email", "profile"] as const;
+const IDENTITY_SCOPES = ["openid", "email", "profile"] as const;
 
 export const googleAuth = (scopes: string[]): ConnectorAuth => ({
   kind: "oauth",
@@ -41,7 +41,7 @@ export type GoogleDeps = { fetch: FetchLike; now: () => number; timeZone: () => 
 export type GoogleAccount = { account: string; label: string; token: string };
 
 /** How an account is named in answers: its email, else its name. */
-export const accountLabel = (account: ConnectorAccount | undefined, id: string) => account?.email ?? account?.name ?? id;
+const accountLabel = (account: ConnectorAccount | undefined, id: string) => account?.email ?? account?.name ?? id;
 
 /** The accounts a call covers: the one asked for, else every signed-in one with a token. */
 export function accountsFor(ctx: AdapterContext): GoogleAccount[] {
@@ -71,7 +71,7 @@ export function oneAccount(ctx: AdapterContext, doing: string): GoogleAccount {
   throw new Error(`Say which account to ${doing}: ${list.map((entry) => entry.label).join(", ")}.`);
 }
 
-export type GoogleRequest = { method?: string; query?: Record<string, string | number | boolean | string[] | undefined>; body?: unknown };
+type GoogleRequest = { method?: string; query?: Record<string, string | number | boolean | string[] | undefined>; body?: unknown };
 
 /**
  * One call to a Google API with the account's token. 401 → NeedsRefresh for that account; 404 →
@@ -100,7 +100,7 @@ export async function googleCall<T>(deps: GoogleDeps, ctx: AdapterContext, who: 
 }
 
 /** Google's `{error: {code, message, status}}` (or OAuth's `{error, error_description}`) in a line. */
-export function googleReason(status: number, body: unknown): string {
+function googleReason(status: number, body: unknown): string {
   const error = (body as { error?: unknown } | null)?.error;
   let said = "";
   if (error && typeof error === "object") said = String((error as { message?: unknown }).message ?? "");

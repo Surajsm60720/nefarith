@@ -13,7 +13,7 @@ import { z } from "zod";
  */
 
 /** The op families and their ops: the Mac's calendars, and where the Mac is (Weather). */
-export const MAC_REQUEST_OPS = {
+const MAC_REQUEST_OPS = {
   calendar: ["status", "agenda", "search", "free", "get", "add", "edit", "delete"],
   location: ["current"],
   /** One picture when the owner asks (capture.ts): a frame of the screen, or one camera still. */
@@ -21,7 +21,7 @@ export const MAC_REQUEST_OPS = {
   /** Text into fields the latest screen look listed, when the owner asks (form-fill.ts). */
   fields: ["fill"],
 } as const;
-export type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
+type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
 export type MacRequestOp<F extends MacRequestFamily> = (typeof MAC_REQUEST_OPS)[F][number];
 
 /** Why a request didn't work, as the Mac says it. */
@@ -38,7 +38,6 @@ export const MAC_REPLY_STATUSES = [
   "off",
   "failed",
 ] as const;
-export type MacReplyStatus = (typeof MAC_REPLY_STATUSES)[number];
 
 export const macReplyBody = z
   .object({
@@ -52,7 +51,7 @@ export const macReplyBody = z
 export type MacReply = z.infer<typeof macReplyBody>;
 
 /** A little under the gateway's 10 s, so the connector can say what happened. */
-export const MAC_REQUEST_TIMEOUT_MS = 7_000;
+const MAC_REQUEST_TIMEOUT_MS = 7_000;
 
 /** The Mac didn't answer, or isn't there. `timedOut`: it was sent and no answer came, so it may have been done. */
 export class MacUnavailable extends Error {
@@ -64,7 +63,7 @@ export class MacUnavailable extends Error {
   }
 }
 
-export type MacSend = (event: string, data: unknown) => boolean;
+type MacSend = (event: string, data: unknown) => boolean;
 
 export function createMacRequests(timeoutMs = MAC_REQUEST_TIMEOUT_MS) {
   let send: MacSend | null = null;

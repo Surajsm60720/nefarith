@@ -18,7 +18,7 @@ import type { ReplyMood } from "./mood.ts";
  * last pointed them to help, and a steady, audible voice when it matters.
  */
 
-export type CareLevel = "calm" | "hard" | "risk";
+type CareLevel = "calm" | "hard" | "risk";
 
 /** The hint a turn gets. Keys of `MOMENT_HINTS` (turn-context.ts). */
 export type CareMoment =
@@ -52,7 +52,7 @@ export type CareState = {
   watch: boolean;
 };
 
-export type OwnerTurn = { text: string; at?: string | null };
+type OwnerTurn = { text: string; at?: string | null };
 export type ChatTurn = { role: "user" | "assistant"; text: string; at?: string | null };
 
 /** Quiet turns before a risk session eases to a hard time, and a hard time to calm. */
@@ -69,7 +69,7 @@ export const HELP_DUE_AFTER = 5;
 /** ...and never more often than this. */
 const HELP_DUE_SPACING = 4;
 /** A gap this long between messages starts the chat afresh. */
-export const GAP_MS = 3 * 60 * 60 * 1000;
+const GAP_MS = 3 * 60 * 60 * 1000;
 /** Risk this recent is still watched for after a gap or easing. */
 const WATCH_MS = 24 * 60 * 60 * 1000;
 /** Only the recent past matters; keeps the fold cheap in a long chat (owner turns). */
@@ -421,7 +421,7 @@ export function asksForNormalVoice(text: string): boolean {
 }
 
 /** A whisper asked for this recently (owner turns ago, this one is 0) still holds at risk level and on steady turns. */
-export const WHISPER_RECENT_TURNS = 3;
+const WHISPER_RECENT_TURNS = 3;
 
 /**
  * Whether replies in this chat are whispered, and how many owner turns ago

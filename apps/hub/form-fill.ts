@@ -30,18 +30,18 @@ export const FIELDS_TTL_MS = 10 * 60_000;
 /** The longest label kept. */
 const LABEL_MAX = 80;
 
-export const FIELD_KINDS = ["textField", "textArea", "comboBox", "searchField"] as const;
+const FIELD_KINDS = ["textField", "textArea", "comboBox", "searchField"] as const;
 export type FieldKind = (typeof FIELD_KINDS)[number];
 const KIND_WORDS: Record<FieldKind, string> = { textField: "text field", textArea: "text box", comboBox: "combo box", searchField: "search field" };
 
 /** One field the Mac listed. `filled`: it already holds some text (never sent). */
-export type ScreenField = { id: number; label: string; kind: FieldKind; filled: boolean };
+type ScreenField = { id: number; label: string; kind: FieldKind; filled: boolean };
 
 /** The fields of one look: the Mac's token for that window, its app and title, and the fields. */
 export type FieldSet = { token: string; app: string; window: string; fields: ScreenField[] };
 
 /** What a screen look's reply said about fields: a list, or that Accessibility isn't allowed. */
-export type FieldsReadout = { set: FieldSet } | { needsAccess: true };
+type FieldsReadout = { set: FieldSet } | { needsAccess: true };
 
 /** Control characters and bidi overrides: never part of a label. */
 const CONTROL = /[\u0000-\u001F\u007F-\u009F‪-‮⁦-⁩]/g;
@@ -194,7 +194,7 @@ export function answersFillOffer(ownerText: string, previousReply: string | unde
 
 // ---- Her tool ------------------------------------------------------------------------------------
 
-export const FILL_TOOL_NAMES: readonly string[] = ["fill_fields"];
+const FILL_TOOL_NAMES: readonly string[] = ["fill_fields"];
 
 export const FILL_TOOL: ToolDefinition = {
   name: "fill_fields",
@@ -232,7 +232,7 @@ const NOT_FILLED: Record<string, string> = {
   failed: "it didn't take the text",
 };
 
-export type FillDeps = {
+type FillDeps = {
   /** The owner's latest message: what can ask for a fill. */
   ownerText: string;
   /** Her reply just before it: a yes to her offer there counts. */

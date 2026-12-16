@@ -11,14 +11,12 @@ import type { z } from "zod";
  * data (add, edit, delete); never runs before the owner's clear yes (connector_confirm).
  */
 export type ConnectorTier = "read" | "draft" | "write";
-export const CONNECTOR_TIERS = ["read", "draft", "write"] as const satisfies readonly ConnectorTier[];
 
 /**
  * What kind of change an action makes, matched against what the owner's latest message asks for
  * (consent.ts `changesAsked`): a draft needs "draft…", an add "add…", and so on.
  */
 export type ChangeKind = "draft" | "add" | "edit" | "delete" | "undo";
-export const CHANGE_KINDS = ["draft", "add", "edit", "delete", "undo"] as const satisfies readonly ChangeKind[];
 /** The kinds a write action makes. "undo" is the hub's own (connector_undo), never a manifest's. */
 export type WriteKind = "add" | "edit" | "delete";
 
@@ -44,7 +42,7 @@ export type ChangeTarget = {
 };
 
 /** How much a change touches: one event (or one occurrence), every repeat, or this one and every later one. */
-export type ChangeScope = "one" | "all" | "following";
+type ChangeScope = "one" | "all" | "following";
 
 /**
  * How to put a change back: the action and params that reverse it (run through every check, like any
@@ -157,12 +155,11 @@ export type ConnectorSecret = {
  * `folder`: a folder on this Mac (LifeOS's sync folder). Only the Mac app sets it (never a page, a phone or the
  * hub's environment), and it's held to Files' folder rules (`checkNewFolder`): kept as its real path.
  */
-export type ConfigFieldType = "url" | "text" | "folder";
+type ConfigFieldType = "url" | "text" | "folder";
 export type ConnectorConfigField = { key: string; label: string; type: ConfigFieldType; placeholder?: string; required: boolean };
 
 /** "other": connectors added from a manifest file. */
 export type ConnectorCategory = "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar" | "other";
-export const CONNECTOR_CATEGORIES = ["system", "day", "media", "coding", "homelab", "mail", "calendar", "other"] as const satisfies readonly ConnectorCategory[];
 
 /**
  * A connector added from a manifest file (manifest.ts): where it came from and where it goes, shown
@@ -345,11 +342,11 @@ export type ConnectorAdapter = {
 };
 
 /** In order of precedence. */
-export const CONNECTOR_STATUSES = ["master_off", "off", "needs_secret", "needs_config", "error", "ready"] as const;
+const CONNECTOR_STATUSES = ["master_off", "off", "needs_secret", "needs_config", "error", "ready"] as const;
 export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
 
 export type SecretSource = "mac" | "env";
-export type ConfigSource = "saved" | "env";
+type ConfigSource = "saved" | "env";
 export type MasterSource = "default" | "setting" | "env";
 
 /** One connector as GET /api/connectors shows it. Never a token. */

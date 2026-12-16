@@ -24,23 +24,23 @@ export type { Place } from "./weather-shape.ts";
  * Coordinates go out rounded to 2 decimals (about 1 km). Metric: °C, km/h, mm, cm of snow.
  */
 
-export const GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search";
-export const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
-export const AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality";
-export const FORECAST_CACHE_MS = 5 * 60_000;
-export const AIR_CACHE_MS = 10 * 60_000;
+const GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search";
+const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
+const AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality";
+const FORECAST_CACHE_MS = 5 * 60_000;
+const AIR_CACHE_MS = 10 * 60_000;
 /** A location fix is good for this long; a "no" from the Mac is believed for a minute. */
-export const LOCATION_CACHE_MS = 10 * 60_000;
-export const LOCATION_RETRY_MS = 60_000;
+const LOCATION_CACHE_MS = 10 * 60_000;
+const LOCATION_RETRY_MS = 60_000;
 /** The Mac gets this long to say where it is; one that doesn't answer isn't asked again for 10 minutes (or until it reconnects). */
-export const LOCATION_TIMEOUT_MS = 2_800;
-export const LOCATION_SILENT_MS = 10 * 60_000;
+const LOCATION_TIMEOUT_MS = 2_800;
+const LOCATION_SILENT_MS = 10 * 60_000;
 /** A location fix is named after a saved place this close. */
-export const NEAR_KM = 10;
-export const MAX_SAVED_PLACES = 10;
+const NEAR_KM = 10;
+const MAX_SAVED_PLACES = 10;
 
 /** A saved place as the owner typed it: "Home = Pune, India" → label Home, town "Pune, India". */
-export type SavedPlace = { label: string; town: string };
+type SavedPlace = { label: string; town: string };
 
 /** The `places` config value: entries split by ";" or new lines, each "Label = town" or just a town. */
 export function parsePlaces(raw: string | undefined): SavedPlace[] {
@@ -58,7 +58,6 @@ export function parsePlaces(raw: string | undefined): SavedPlace[] {
 }
 
 /** The places list back as one config value (what the Mac page writes). */
-export const formatPlaces = (places: SavedPlace[]) => places.map((place) => (place.label === place.town.split(",")[0]!.trim() ? place.town : `${place.label} = ${place.town}`)).join("; ");
 
 /** "38.72, -9.14" as coordinates. */
 export function coordinates(text: string): { latitude: number; longitude: number } | null {
@@ -90,7 +89,7 @@ function foundOf(result: GeoResult): Found | null {
 }
 
 /** Distance in km (haversine), to name a location fix after a saved place nearby. */
-export function km(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
+function km(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
   const rad = Math.PI / 180;
   const dLat = (b.latitude - a.latitude) * rad;
   const dLon = (b.longitude - a.longitude) * rad;
@@ -103,7 +102,7 @@ export type LocationChannel = {
   /** Called when the Mac app (re)connects: a remembered failure is forgotten. */
   onConnect?(listener: () => void): () => void;
 };
-export type WeatherDeps = { fetch: FetchLike; now: () => number; mac: LocationChannel; locationTimeoutMs?: number };
+type WeatherDeps = { fetch: FetchLike; now: () => number; mac: LocationChannel; locationTimeoutMs?: number };
 const realDeps: WeatherDeps = { fetch: guardedFetch, now: () => Date.now(), mac: macRequests };
 
 /** What the Mac said about where it is. */
@@ -155,7 +154,7 @@ const fieldsInput = z.preprocess(
 
 const ALIASES = { location: "place", city: "place", town: "place", where: "place", time: "when", window: "when", day: "when", date: "when", period: "when", include: "fields", details: "fields", variables: "fields" };
 
-export const forecastInput = withAliases(
+const forecastInput = withAliases(
   z
     .object({
       place: placeInput.optional(),
@@ -167,8 +166,8 @@ export const forecastInput = withAliases(
     .strict(),
   ALIASES,
 );
-export const airInput = withAliases(z.object({ place: placeInput.optional(), when: whenInput.optional() }).strict(), ALIASES);
-export const compareInput = withAliases(
+const airInput = withAliases(z.object({ place: placeInput.optional(), when: whenInput.optional() }).strict(), ALIASES);
+const compareInput = withAliases(
   z
     .object({
       places: z.array(placeInput).length(2).optional(),

@@ -25,7 +25,7 @@ export type SavedSpeaker = {
   alerts: Record<SpeakerId, { keys: string[]; at: number }>;
 };
 
-export type SpeakerDeps = {
+type SpeakerDeps = {
   now: () => number;
   /** Is this device still linked? (An unlinked one can't be the speaker.) */
   linked: (id: SpeakerId) => boolean;
@@ -36,7 +36,7 @@ export type SpeakerDeps = {
 };
 
 /** A reminder's going-off, as a device reports it scheduled: same id, same due time; `ring` when it makes a sound. */
-export type ScheduledAlert = { id: number; dueAt: string; ring?: boolean };
+type ScheduledAlert = { id: number; dueAt: string; ring?: boolean };
 
 const alertKey = (id: number, dueAt: string) => {
   const ms = Date.parse(dueAt);
@@ -44,7 +44,7 @@ const alertKey = (id: number, dueAt: string) => {
 };
 
 /** Reports older than this are ignored: the phone sends a fresh one on every launch and change. */
-export const ALERTS_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+const ALERTS_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function createSpeaker(deps: SpeakerDeps) {
   let active: SpeakerId = MAC;

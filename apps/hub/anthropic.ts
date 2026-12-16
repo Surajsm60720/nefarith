@@ -40,7 +40,7 @@ export function requestTokens(used: ApiUsage, ownCache: boolean): RequestTokens 
 /** Tool rounds one reply may take before the hub stops answering tool calls. */
 export const MAX_TOOL_ROUNDS = 3;
 
-export type ThinkingPlan =
+type ThinkingPlan =
   | { mode: "off" }
   | { mode: "light" }
   | { mode: "full" };
@@ -92,10 +92,10 @@ export function thinkingFields(plan: ThinkingPlan, model: string): Record<string
  * make a call (sent as tool_choice "any" where the model allows it, i.e. with thinking off). On
  * 4 Dec Haiku answered "Moving TextEdit to the left half now." twice, with no call, even after the note.
  */
-export type EndTurnNote = string | { note: string; requireTool: true };
+type EndTurnNote = string | { note: string; requireTool: true };
 
 /** Whether a request with these thinking fields may force a tool call (tool_choice any/tool needs thinking off). */
-export function canForceTool(fields: Record<string, unknown>): boolean {
+function canForceTool(fields: Record<string, unknown>): boolean {
   return (fields.thinking as { type?: string } | undefined)?.type === "disabled";
 }
 
@@ -157,7 +157,7 @@ export function withCacheBreakpoint<M extends { role: "user" | "assistant"; cont
 }
 
 /** The API refused the request's cache markers (more than four, or lifetimes out of order). */
-export function refusesCacheMarks(error: unknown): boolean {
+function refusesCacheMarks(error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status;
   const message = error instanceof Error ? error.message : String(error);
   return status === 400 && /cache_control|breakpoint/i.test(message);

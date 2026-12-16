@@ -76,7 +76,7 @@ import {
 
 export const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
 /** Enough calendars for anyone's agenda, few enough to answer in time. */
-export const MAX_CALENDARS = 12;
+const MAX_CALENDARS = 12;
 const AGENDA_SHOWN = 40;
 const SEARCH_SHOWN = 20;
 
@@ -472,7 +472,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: guarde
  * first day and takes the new time of day and length, so every repeat stays on its own day. Moving
  * every repeat to another day, or to or from all day, is refused in plain words.
  */
-export function seriesSpan(master: GoogleEvent, occurrence: GoogleEvent, moved: Span, input: { allDay?: boolean }, timeZone: string): Span {
+function seriesSpan(master: GoogleEvent, occurrence: GoogleEvent, moved: Span, input: { allDay?: boolean }, timeZone: string): Span {
   const first = spanOf(master, timeZone);
   const was = spanOf(occurrence, timeZone);
   if (first.allDay || was.allDay || moved.allDay || input.allDay !== undefined) {
@@ -486,7 +486,7 @@ export function seriesSpan(master: GoogleEvent, occurrence: GoogleEvent, moved: 
 }
 
 /** The new times for an edit: what's given, the rest kept (a new start alone lasts an hour). */
-export function newSpan(event: GoogleEvent, input: { start?: string; end?: string; allDay?: boolean }, timeZone: string): Span {
+function newSpan(event: GoogleEvent, input: { start?: string; end?: string; allDay?: boolean }, timeZone: string): Span {
   const old = spanOf(event, timeZone);
   const allDay = input.allDay ?? (input.start ? undefined : old.allDay);
   if (input.start) return resolveSpan({ start: input.start, end: input.end, allDay }, timeZone);

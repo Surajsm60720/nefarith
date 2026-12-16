@@ -5,7 +5,7 @@ import { getSpeechError, SPEECH_STOPPED } from "./voice.ts";
 const wasStopped = (error: unknown) => getSpeechError(error).status === SPEECH_STOPPED.status || (error instanceof Error && error.name === "AbortError");
 import type { SpeechDisk } from "./speech-disk.ts";
 
-export type SpeechStatus = "idle" | "pending" | "ready" | "error";
+type SpeechStatus = "idle" | "pending" | "ready" | "error";
 
 type SpeakFn = (text: string) => Promise<SpeechResult>;
 
@@ -14,7 +14,7 @@ type CacheEntry =
   | { status: "ready"; result: SpeechResult }
   | { status: "error"; message: string };
 
-export type CachedSpeech = SpeechResult & {
+type CachedSpeech = SpeechResult & {
   cache: "hit" | "wait" | "miss";
 };
 
@@ -27,7 +27,7 @@ export type CachedSpeech = SpeechResult & {
  * (a reply asked for again is simply rendered again). Without a bound a long day of talk kept every
  * clip, hundreds of MB.
  */
-export const MEMORY_MAX_BYTES = 32 * 1024 * 1024;
+const MEMORY_MAX_BYTES = 32 * 1024 * 1024;
 
 export function createSpeechCache(
   options: { disk?: SpeechDisk; persist?: (key: string) => boolean; memoryMaxBytes?: number } = {},

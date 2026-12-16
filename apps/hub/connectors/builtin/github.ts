@@ -20,14 +20,14 @@ export const CACHE_MS = 60_000;
 /** Below this many requests left, results carry a note. */
 const LOW_REMAINING = 100;
 
-export type GithubDeps = { fetch: FetchLike; now: () => number };
+type GithubDeps = { fetch: FetchLike; now: () => number };
 const realDeps: GithubDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 const repoField = z.string().trim().min(1).max(200);
 const branchField = z.string().trim().min(1).max(200).regex(/^[^\s~^:?*[\\]+$/, "isn't a branch name");
-export const reposInput = z.object({ limit: z.number().int().min(1).max(20).optional() }).strict();
-export const repoInput = z.object({ repo: repoField }).strict();
-export const commitsInput = z
+const reposInput = z.object({ limit: z.number().int().min(1).max(20).optional() }).strict();
+const repoInput = z.object({ repo: repoField }).strict();
+const commitsInput = z
   .object({
     repo: repoField,
     branch: branchField.optional(),
@@ -39,8 +39,8 @@ export const commitsInput = z
     limit: z.number().int().min(1).max(30).optional(),
   })
   .strict();
-export const prInput = z.object({ repo: repoField, number: z.number().int().min(1) }).strict();
-export const ciInput = z.object({ repo: repoField, branch: branchField.optional() }).strict();
+const prInput = z.object({ repo: repoField, number: z.number().int().min(1) }).strict();
+const ciInput = z.object({ repo: repoField, branch: branchField.optional() }).strict();
 
 /** `owner/name`, a bare `name` (the signed-in user's), or a github.com link. */
 export function parseRepo(raw: string): { owner?: string; name: string } {
@@ -59,7 +59,7 @@ type Limit = { remaining: number; reset: number };
 type Cached = { at: number; value: unknown };
 
 /** Shared by every call of one adapter: answers for 60 s, and what each rate limit has left. */
-export function createGithubState() {
+function createGithubState() {
   return { cache: new Map<string, Cached>(), limits: new Map<string, Limit>(), lowest: new Map<string, number>() };
 }
 type GithubState = ReturnType<typeof createGithubState>;
@@ -67,7 +67,7 @@ type GithubState = ReturnType<typeof createGithubState>;
 const resourceOf = (path: string) => (path === "/graphql" ? "graphql" : path.startsWith("/search/") ? "search" : "core");
 const clock = (epochSeconds: number) => new Date(epochSeconds * 1000).toISOString().slice(11, 16) + " UTC";
 
-export class GithubClient {
+class GithubClient {
   constructor(
     private readonly deps: GithubDeps,
     private readonly state: GithubState,
@@ -207,7 +207,7 @@ const lastCommitRollup = (commits: { nodes?: { commit?: { statusCheckRollup?: Ro
 
 // ---- needs_me --------------------------------------------------------------------------------
 
-export const NEEDS_ME_QUERY = `query NeedsMe($review: String!, $mine: String!, $assigned: String!) {
+const NEEDS_ME_QUERY = `query NeedsMe($review: String!, $mine: String!, $assigned: String!) {
   review: search(query: $review, type: ISSUE, first: 10) { issueCount nodes { ... on PullRequest { number title url updatedAt isDraft author { login } repository { nameWithOwner } } } }
   mine: search(query: $mine, type: ISSUE, first: 10) { issueCount nodes { ... on PullRequest { number title url updatedAt isDraft reviewDecision repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }
   assigned: search(query: $assigned, type: ISSUE, first: 10) { issueCount nodes { ... on Issue { number title url updatedAt repository { nameWithOwner } } } }
@@ -255,7 +255,7 @@ async function needsMe(client: GithubClient, now: number) {
 
 // ---- repos -----------------------------------------------------------------------------------
 
-export const REPOS_QUERY = `query Repos($n: Int!) {
+const REPOS_QUERY = `query Repos($n: Int!) {
   viewer { repositories(first: $n, orderBy: { field: PUSHED_AT, direction: DESC }, ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], isArchived: false) {
     nodes { nameWithOwner isPrivate pushedAt pullRequests(states: OPEN) { totalCount } issues(states: OPEN) { totalCount }
       defaultBranchRef { name target { ... on Commit { statusCheckRollup { state } } } } } } }
@@ -471,7 +471,7 @@ async function repoStatus(client: GithubClient, repoRaw: string, now: number) {
 
 // ---- pr --------------------------------------------------------------------------------------
 
-export const PR_QUERY = `query PullRequest($owner: String!, $name: String!, $number: Int!) {
+const PR_QUERY = `query PullRequest($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     number title url state isDraft merged mergedAt createdAt updatedAt author { login } baseRefName headRefName
     reviewDecision mergeable changedFiles additions deletions comments { totalCount }

@@ -61,7 +61,7 @@ export function fromNativeClient(request: Pick<FastifyRequest, "headers"> & { so
  * turn changes on and change config other than sign-in setup and a token connector's address; tokens
  * and sign-ins stay with the Mac app. A page on this machine is neither (loopback stays as it was).
  */
-export function fromLinkedDevice(request: FastifyRequest): boolean {
+function fromLinkedDevice(request: FastifyRequest): boolean {
   return request.device != null && !isLocalRequest(request);
 }
 

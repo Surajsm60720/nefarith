@@ -194,7 +194,7 @@ function stem(word: string): string {
 }
 
 /** The words of a text that carry its topic: four letters or more, not filler, stemmed. Japanese runs give their 2-character pieces. */
-export function topicWords(text: string, minLength = 4): Set<string> {
+function topicWords(text: string, minLength = 4): Set<string> {
   const out = new Set<string>();
   for (const raw of text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu) ?? []) {
     if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(raw)) {
@@ -297,7 +297,7 @@ export function relevantMemories(memories: Memory[], recallText: string, args: {
 /** Sentence ends: Latin and Japanese punctuation, or a line break. */
 const SENTENCE_END = /[.!?…]+["”’)\]」』]*(?=\s|$)|[。！？]+[」』）]*|\n/g;
 
-export function splitSentences(text: string): string[] {
+function splitSentences(text: string): string[] {
   const out: string[] = [];
   let start = 0;
   for (const match of text.matchAll(SENTENCE_END)) {
@@ -419,7 +419,7 @@ export function asksRepeat(ownerText: string): boolean {
  * They ask nearly the same thing they asked a moment ago ("how do I look?" twice, the same two-options
  * question again): the same answer is the right one, so nothing is dropped as an echo.
  */
-export function asksAgain(ownerText: string, previousOwner: string[]): boolean {
+function asksAgain(ownerText: string, previousOwner: string[]): boolean {
   const mine = new Set(echoWords(ownerText));
   if (mine.size < 3) return false;
   return previousOwner.some((before) => {

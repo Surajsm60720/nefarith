@@ -112,7 +112,7 @@ function sameOrigin(request: FastifyRequest): boolean {
  * The page in development (vite on :5173, proxied) names its own origin, so Sec-Fetch-Site
  * "same-origin" counts as well.
  */
-export function localChangeAllowed(request: Pick<FastifyRequest, "method" | "headers">): boolean {
+function localChangeAllowed(request: Pick<FastifyRequest, "method" | "headers">): boolean {
   if (SAFE_METHODS.has(request.method)) return true;
   const origin = request.headers.origin;
   const site = request.headers["sec-fetch-site"];
@@ -175,7 +175,7 @@ const accessBody = z.object({ tailnet: z.boolean(), lan: z.boolean() }).strict()
 const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
 
-export type DeviceRouteDeps = {
+type DeviceRouteDeps = {
   devices: DeviceStore;
   events: Pick<EventStream, "broadcast" | "closeDevice">;
   /** The phone listener (phone-access.ts): its status, and turning it on and off. */

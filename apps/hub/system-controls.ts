@@ -43,7 +43,7 @@ export type SystemOp = (typeof SYSTEM_OPS)[number];
  * posted (/api/mac/audio-output): read-only, never sent to the Mac.
  */
 export const SYSTEM_TOOL_OPS = [...SYSTEM_OPS, "audio_output"] as const;
-export type SystemToolOp = (typeof SYSTEM_TOOL_OPS)[number];
+type SystemToolOp = (typeof SYSTEM_TOOL_OPS)[number];
 
 /** Ops that take a level, 0–100. */
 export const LEVEL_OPS: ReadonlySet<SystemOp> = new Set<SystemOp>(["volume_set", "brightness_set", "keyboard_set"]);
@@ -52,7 +52,7 @@ export const LEVEL_OPS: ReadonlySet<SystemOp> = new Set<SystemOp>(["volume_set",
 export type SystemAction = { type: "system"; op: SystemOp; level?: number };
 
 /** What the owner's words must be about for her to call each op (her tool's consent check). */
-export type SystemTopic = "media" | "volume" | "brightness" | "keyboard" | "focus" | "audio";
+type SystemTopic = "media" | "volume" | "brightness" | "keyboard" | "focus" | "audio";
 
 export function topicOf(op: SystemToolOp): SystemTopic {
   if (op === "audio_output") return "audio";
@@ -62,13 +62,6 @@ export function topicOf(op: SystemToolOp): SystemTopic {
   if (op.startsWith("keyboard")) return "keyboard";
   return "focus";
 }
-
-/**
- * Do Not Disturb has no public switch on macOS. She runs one of these two shortcuts, which the owner
- * makes once in the Shortcuts app (a "Set Focus" action: Do Not Disturb, turned on or off). Without
- * them the Mac says so, and she tells them what to make; nothing pretends it worked.
- */
-export const FOCUS_SHORTCUTS = { on: "Nefarith Focus On", off: "Nefarith Focus Off" } as const;
 
 /*
  * What the owner's own words must say for her to call control_system on each part of the Mac. Kept
@@ -226,7 +219,7 @@ const LAST_PLAYED = String.raw`(?:(?:the\s+)?(?:last|previous)\s+(?:media|music|
 type SystemRule = { re: RegExp; build: (m: RegExpMatchArray, context: ReadContext) => SystemAction | null; music?: boolean };
 
 /** What reading a clause may lean on. `playing`: the Mac last said music is playing (for "play or pause"). */
-export type ReadContext = { music?: boolean; playing?: boolean };
+type ReadContext = { music?: boolean; playing?: boolean };
 const op = (o: SystemOp) => (): SystemAction => ({ type: "system", op: o });
 const leveled = (o: SystemOp, group = 1) => (m: RegExpMatchArray): SystemAction | null => {
   const level = levelOf(m[group] ?? "");
@@ -313,11 +306,11 @@ export function readSystem(core: string, context: ReadContext = {}): SystemActio
  */
 
 export const AUDIO_OUTPUT_KINDS = ["speakers", "headphones", "bluetooth", "airpods", "display", "usb", "other"] as const;
-export type AudioOutputKind = (typeof AUDIO_OUTPUT_KINDS)[number];
-export type AudioOutput = { name: string; kind: AudioOutputKind; headphones: boolean };
+type AudioOutputKind = (typeof AUDIO_OUTPUT_KINDS)[number];
+type AudioOutput = { name: string; kind: AudioOutputKind; headphones: boolean };
 
 /** How long a switch stays news for her. */
-export const AUDIO_OUTPUT_FRESH_MS = 10 * 60_000;
+const AUDIO_OUTPUT_FRESH_MS = 10 * 60_000;
 
 export function createAudioOutputState(freshMs = AUDIO_OUTPUT_FRESH_MS) {
   let current: (AudioOutput & { at: number; told: boolean }) | null = null;

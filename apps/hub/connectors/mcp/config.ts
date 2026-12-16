@@ -9,7 +9,7 @@ import type { JsonSchema } from "./schema.ts";
  * any connector token, under the keys `env_<NAME>` and `header_<Name>`.
  */
 
-export type McpTransport = "stdio" | "http";
+type McpTransport = "stdio" | "http";
 /** Per tool: follow the server's own hints, always read back and wait for a yes, or never ask. */
 export type McpAskMode = "auto" | "always" | "never";
 export const MCP_ASK_MODES = ["auto", "always", "never"] as const satisfies readonly McpAskMode[];
@@ -64,8 +64,8 @@ export type McpServerConfig = {
   changedAt?: string;
 };
 
-export const ENV_PREFIX = "env_";
-export const HEADER_PREFIX = "header_";
+const ENV_PREFIX = "env_";
+const HEADER_PREFIX = "header_";
 export const envSecret = (name: string) => `${ENV_PREFIX}${name}`;
 export const headerSecret = (name: string) => `${HEADER_PREFIX}${name}`;
 
@@ -78,7 +78,7 @@ const RESERVED_HEADERS = new Set(["host", "content-type", "content-length", "acc
 /** A token pasted into the command or address, where it would be kept in plain text. */
 const TOKEN_IN_TEXT = /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[abp]-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{12,})|\bBearer\s+\S{8,}/;
 
-export const NAME_MAX = 40;
+const NAME_MAX = 40;
 const COMMAND_MAX = 300;
 const ARG_MAX = 1000;
 const ARGS_MAX = 40;
@@ -100,7 +100,7 @@ export const serverInput = z
 export type McpServerInput = z.infer<typeof serverInput>;
 
 /** The parts of a server the owner types, checked. Errors are plain words for Settings. */
-export type CheckedServer = Pick<McpServerConfig, "name" | "transport" | "command" | "args" | "url" | "env" | "headers">;
+type CheckedServer = Pick<McpServerConfig, "name" | "transport" | "command" | "args" | "url" | "env" | "headers">;
 
 export function checkServerInput(input: McpServerInput): { ok: true; server: CheckedServer } | { ok: false; error: string } {
   const name = input.name.replace(/[\u0000-\u001f\u007f\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
@@ -175,7 +175,7 @@ export function privateHost(hostname: string): boolean {
 }
 
 /** A shell-style quote for showing the exact command: plain words as they are, anything else in single quotes. */
-export function quoteArg(arg: string): string {
+function quoteArg(arg: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 

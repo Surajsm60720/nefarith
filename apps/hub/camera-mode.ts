@@ -18,7 +18,7 @@ export const CAMERA_MODE_ENDS = ["owner", "idle", "switch_off", "away", "quit", 
 export type CameraModeEnd = (typeof CAMERA_MODE_ENDS)[number];
 
 /** What every surface sees: on or off, since when, when it lapses, and why it last ended. */
-export type CameraModeView = { on: boolean; since: string | null; expiresAt: string | null; ended?: CameraModeEnd };
+type CameraModeView = { on: boolean; since: string | null; expiresAt: string | null; ended?: CameraModeEnd };
 
 export function createCameraMode(opts: { idleMs?: number; now?: () => number } = {}) {
   const idleMs = opts.idleMs ?? CAMERA_MODE_IDLE_MS;

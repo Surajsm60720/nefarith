@@ -208,7 +208,7 @@ export async function verifyFolder(folder: FileFolder, write: boolean): Promise<
 }
 
 /** Splits her path into parts: no "..", no NUL, nothing absurdly long. */
-export function pathParts(rel: string): string[] {
+function pathParts(rel: string): string[] {
   if (rel.includes("\0")) throw new FileRefused("That path has a character that can't be in one.");
   if (rel.length > 1024) throw new FileRefused("That path is too long.");
   const parts = rel.split("/").filter((part) => part !== "" && part !== ".");
@@ -218,7 +218,7 @@ export function pathParts(rel: string): string[] {
 }
 
 /** The folder a call means (by name or id, by an absolute path inside it, or the only one) and the path inside it. */
-export function pickFolder(access: FilesAccess, wanted: string | undefined, path: string | undefined): { folder: FileFolder; rel: string } {
+function pickFolder(access: FilesAccess, wanted: string | undefined, path: string | undefined): { folder: FileFolder; rel: string } {
   const folders = access.folders;
   if (!folders.length) throw new FileRefused("No folders yet. The owner picks them in the Mac app, under Settings › Connections › Files.");
   const names = folders.map((folder) => `“${folder.name}”`).join(", ");

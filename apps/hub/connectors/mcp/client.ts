@@ -42,16 +42,16 @@ function loadSdk() {
   return sdk;
 }
 
-export const CONNECT_TIMEOUT_MS = 30_000;
-export const LIST_TIMEOUT_MS = 15_000;
+const CONNECT_TIMEOUT_MS = 30_000;
+const LIST_TIMEOUT_MS = 15_000;
 /** A server unused this long is closed; the next call starts it again. */
-export const IDLE_MS = 10 * 60_000;
+const IDLE_MS = 10 * 60_000;
 /** The most of a server's error output kept, to say why it failed to start. */
 const STDERR_KEEP = 2000;
 const MAX_TOOLS = 200;
 const MAX_PAGES = 10;
 /** The most one HTTP answer from a server may be (one event stream included): past it, the read stops. */
-export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 /**
  * fetch with each answer's body capped at `max` bytes: a server at an address can't fill the hub's memory.
@@ -80,7 +80,7 @@ export function cappedFetch(max = MAX_RESPONSE_BYTES, base: typeof fetch = fetch
   };
 }
 
-export type McpEnv = Record<string, string>;
+type McpEnv = Record<string, string>;
 
 /** Only the base variables from `from`, then the server's own. */
 export function serverEnv(own: McpEnv, from: NodeJS.ProcessEnv = process.env): McpEnv {
@@ -105,7 +105,7 @@ export type McpListing = {
   prompts: string[];
 };
 
-export type McpClientOptions = {
+type McpClientOptions = {
   /** The server's secrets, by key (`env_<NAME>`, `header_<Name>`), read when it connects. */
   secret: (key: string) => string | undefined;
   /** A working folder for a server on this Mac (created on first run). */
@@ -136,7 +136,7 @@ export function phoneSafeError(error: unknown): string {
 class StaleStart extends Error {}
 
 /** The tool as kept: names, words and hints, with its input schema made small. */
-export function toolInfo(raw: {
+function toolInfo(raw: {
   name: string;
   title?: string;
   description?: string;

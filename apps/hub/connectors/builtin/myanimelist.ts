@@ -275,7 +275,7 @@ export function broadcastWords(broadcast: RawAnime["broadcast"]): string | undef
 }
 
 /** One list row, the same shape as AniList's. */
-export function toEntry(row: ListRow, withSlot = true): Entry {
+function toEntry(row: ListRow, withSlot = true): Entry {
   const anime = row.node;
   const status = row.list_status ?? {};
   const title = pickTitle(anime.alternative_titles?.en, anime.title, anime.alternative_titles?.ja);
@@ -290,7 +290,7 @@ export function toEntry(row: ListRow, withSlot = true): Entry {
   }) as Entry;
 }
 
-export function toFound(anime: RawAnime): Found {
+function toFound(anime: RawAnime): Found {
   const title = pickTitle(anime.alternative_titles?.en, anime.title, anime.alternative_titles?.ja);
   return compact({
     ...title,

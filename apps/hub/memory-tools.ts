@@ -35,9 +35,6 @@ export type ToolDefinition = {
   };
 };
 
-export const MEMORY_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory"] as const;
-export type MemoryToolName = (typeof MEMORY_TOOL_NAMES)[number];
-
 const KIND_PROPERTY = {
   type: "string",
   enum: [...MEMORY_KINDS],
@@ -142,7 +139,7 @@ export type ToolRound = { results: ToolOutcome[]; next?: "speak" | "quiet" | "st
  */
 
 /** What one reply did to memory, from tool calls and directive lines together. */
-export type MemoryEffects = {
+type MemoryEffects = {
   remembered: Memory[];
   completed: Memory[];
   updated: { memory: Memory; before: string }[];
@@ -171,7 +168,7 @@ function intId(value: unknown): number | null {
  * English; in Japanese the owner's own word for it (魚) must be in the line,
  * since Japanese can't be matched word for word against an English sentence.
  */
-export function namesObject(content: string, object: string): boolean {
+function namesObject(content: string, object: string): boolean {
   if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(object)) return content.includes(object);
   return overlaps(contentWords(content), contentWords(object));
 }
@@ -463,7 +460,7 @@ const EN_OFFER = new RegExp(
 );
 const JP_OFFER = /(?:覚え|おぼえ)(?:ておこう|とこう|ておく|とく|ていい|てもいい)|(?:メモ|保存|記録)(?:しておこう|しとこう|しておく|しとく|しよう|していい|してもいい)/;
 
-export function offersToRemember(text: string): boolean {
+function offersToRemember(text: string): boolean {
   const questions = text.match(/[^.!?。！？\n]*[?？]/g);
   const last = questions?.at(-1)?.toLowerCase().replace(/[’‘]/g, "'").trim();
   return Boolean(last && (EN_OFFER.test(last) || JP_OFFER.test(last)));

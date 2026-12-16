@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { daySlot, presenceFor, withClockNote } from "./clock.ts";
+import { daySlot, presenceFor } from "./clock.ts";
 import { buildModelMessages } from "./turn.ts";
 
 describe("day slot", () => {
@@ -131,14 +131,6 @@ describe("buildModelMessages", () => {
     assert.ok(own.every((message) => !message.content.startsWith("[The owner said]")));
     // Without a speaker (no companions quoted) the owner's words stay as they were.
     assert.doesNotMatch(buildModelMessages(history, new Date(), "UTC")[1]!.content, /The owner said/);
-  });
-
-  it("does not invent a clock note when the turn has no user message", () => {
-    const built = withClockNote(
-      [{ role: "assistant" as const, content: "Hello." }],
-      "Local morning.",
-    );
-    assert.equal(built[0]?.content, "Hello.");
   });
 });
 

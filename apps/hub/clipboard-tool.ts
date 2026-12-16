@@ -15,8 +15,6 @@ import type { ToolDefinition, ToolOutcome } from "./memory-tools.ts";
 /** The most she copies in one go. */
 export const COPY_MAX_CHARS = 50_000;
 
-export const CLIPBOARD_TOOL_NAMES: readonly string[] = ["copy_to_clipboard"];
-
 export const CLIPBOARD_TOOL: ToolDefinition = {
   name: "copy_to_clipboard",
   description:
@@ -47,7 +45,7 @@ export function asksCopy(ownerText: string): boolean {
   return COPY_EN.test(said) || COPY_JP.test(said);
 }
 
-export type ClipboardDeps = {
+type ClipboardDeps = {
   /** The owner's latest message: the only thing that can ask for a copy. */
   ownerText: string;
   client: ClientKind;

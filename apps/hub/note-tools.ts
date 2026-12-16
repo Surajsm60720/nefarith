@@ -135,8 +135,8 @@ export function noteClaim(reply: string): "strong" | "soft" | null {
 
 // ---- Tools ----
 
-export const NOTE_TOOL_NAMES = ["add_note", "edit_note", "find_notes"] as const;
-export type NoteToolName = (typeof NOTE_TOOL_NAMES)[number];
+const NOTE_TOOL_NAMES = ["add_note", "edit_note", "find_notes"] as const;
+type NoteToolName = (typeof NOTE_TOOL_NAMES)[number];
 
 /** Sent after REMINDER_TOOLS on every reply, in this fixed order: part of the cached prefix. */
 export const NOTE_TOOLS: readonly ToolDefinition[] = Object.freeze([
@@ -185,7 +185,7 @@ export const NOTE_TOOLS: readonly ToolDefinition[] = Object.freeze([
   },
 ] satisfies ToolDefinition[]);
 
-export function isNoteTool(name: string): name is NoteToolName {
+function isNoteTool(name: string): name is NoteToolName {
   return (NOTE_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -193,9 +193,9 @@ export function isNoteTool(name: string): name is NoteToolName {
 const ADD_CAP = 3;
 const EDIT_CAP = 3;
 /** Notes her context lists when the owner talks about notes. */
-export const NOTE_CONTEXT_LIMIT = 8;
+const NOTE_CONTEXT_LIMIT = 8;
 /** How much of a listed note her context carries; the note being changed comes whole. */
-export const NOTE_PREVIEW_CHARS = 160;
+const NOTE_PREVIEW_CHARS = 160;
 
 /** `[note #id] text`, line breaks kept so an edit can keep a list a list. Cut at `max` with "…" (say so). */
 export function noteLine(note: Pick<Note, "id" | "text">, max = NOTE_PREVIEW_CHARS): string {

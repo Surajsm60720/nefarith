@@ -65,7 +65,7 @@ const STOPWORDS = new Set(
 /** Metrics about Prometheus, Go runtimes and exporters themselves: ranked down unless named. */
 const SELF_METRICS = /^(go_|process_|promhttp_|prometheus_|scrape_|net_conntrack_|grafana_|prometheus$|up$)/;
 
-export type Concept = "battery" | "temperature" | "disk" | "cpu" | "memory" | "network" | "uptime";
+type Concept = "battery" | "temperature" | "disk" | "cpu" | "memory" | "network" | "uptime";
 
 const CONCEPT_WORDS: [Concept, RegExp][] = [
   ["battery", /^(battery|batteries|batt|bat|charge|charged|charging|charger|plugged|unplugged)$/],
@@ -144,7 +144,7 @@ export function conceptsOf(text: string): Concept[] {
   return CONCEPT_WORDS.filter(([, pattern]) => words.some((word) => pattern.test(word))).map(([concept]) => concept);
 }
 
-export type MetricInfo = { type?: string; help?: string; unit?: string };
+type MetricInfo = { type?: string; help?: string; unit?: string };
 
 /** How well a metric name (and its help) matches the words: 0 is no match. An exact name wins outright. */
 export function scoreMetric(name: string, info: MetricInfo | undefined, words: { word: string; terms: string[] }[]): number {
@@ -236,7 +236,7 @@ export function runFor(get: PromGet, promql: string, range: RangeId | undefined,
 }
 
 /** A histogram's or summary's parts (`_bucket`, `_sum`, `_count`) and a counter's `_total` carry their family's metadata. */
-export const familyOf = (name: string) => name.replace(/_(bucket|sum|count|total)$/, "");
+const familyOf = (name: string) => name.replace(/_(bucket|sum|count|total)$/, "");
 export function metaFor(meta: Map<string, MetricInfo>, name: string): MetricInfo | undefined {
   return meta.get(name) ?? meta.get(familyOf(name));
 }

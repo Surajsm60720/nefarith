@@ -343,7 +343,7 @@ type RawStats = {
 };
 
 /** One list row, small: title (+ native), status, progress, score, next episode, last updated. */
-export function toEntry(raw: RawEntry, now: number, withNext = true): Entry {
+function toEntry(raw: RawEntry, now: number, withNext = true): Entry {
   const title = pickTitle(raw.media?.title?.english, raw.media?.title?.romaji, raw.media?.title?.native);
   const next = withNext ? raw.media?.nextAiringEpisode : null;
   return compact({
@@ -358,7 +358,7 @@ export function toEntry(raw: RawEntry, now: number, withNext = true): Entry {
   }) as Entry;
 }
 
-export function toFound(raw: RawMedia): Found {
+function toFound(raw: RawMedia): Found {
   const title = pickTitle(raw.title?.english, raw.title?.romaji, raw.title?.native);
   const romaji = raw.title?.romaji?.trim();
   return compact({

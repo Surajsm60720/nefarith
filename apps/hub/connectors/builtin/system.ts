@@ -12,7 +12,7 @@ import type { ConnectorAdapter } from "../types.ts";
  * leaves it out.
  */
 
-export type SystemOverview = {
+type SystemOverview = {
   disk: { path: "home"; freeGB: number; totalGB: number };
   memory: { usedGB: number; totalGB: number };
   uptime: string;
@@ -37,11 +37,11 @@ export type SystemDeps = {
 };
 
 /** `partOfMacOS`: the program lives in macOS's own folders (/System, /usr, /sbin, /bin) and is Apple's. */
-export type TopProcess = { name: string; pid: number; cpuPercent: number; memoryMB: number; partOfMacOS?: true };
+type TopProcess = { name: string; pid: number; cpuPercent: number; memoryMB: number; partOfMacOS?: true };
 /** `byMemory` comes too when no `by` was asked for: she often calls it without params, for either question. */
-export type TopProcesses = { by: "cpu" | "memory"; processes: TopProcess[]; byMemory?: TopProcess[] };
+type TopProcesses = { by: "cpu" | "memory"; processes: TopProcess[]; byMemory?: TopProcess[] };
 
-export const topProcessesInput = z
+const topProcessesInput = z
   .object({
     by: z.enum(["cpu", "memory"]).optional(),
     limit: z.number().int().min(1).max(15).optional(),

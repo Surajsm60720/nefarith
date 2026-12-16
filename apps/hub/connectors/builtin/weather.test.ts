@@ -7,7 +7,7 @@ import { paramsHint } from "../params.ts";
 import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import type { AdapterContext } from "../types.ts";
-import { createWeatherConnector, formatPlaces, parsePlaces, weatherConnector, type LocationChannel } from "./weather.ts";
+import { createWeatherConnector, parsePlaces, weatherConnector, type LocationChannel } from "./weather.ts";
 import { DAILY_VARS, FIELDS, HOURLY_VARS } from "./weather-shape.ts";
 import { addDays, addHours, hourKey, parseWhen } from "./weather-window.ts";
 
@@ -212,7 +212,6 @@ describe("Weather: places", () => {
       { label: "Mumbai", town: "Mumbai" },
       { label: "Office", town: "Hinjewadi, Pune" },
     ]);
-    assert.equal(formatPlaces(parsePlaces("Home = Pune, India; Mumbai")), "Home = Pune, India; Mumbai");
     assert.deepEqual(parsePlaces(""), []);
   });
 

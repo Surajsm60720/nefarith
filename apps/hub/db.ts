@@ -40,11 +40,11 @@ export type ThreadSummary = Thread & {
 };
 
 /** How much of a chat's newest message the Chats list gets, and how many reply moods. */
-export const PREVIEW_CHARS = 120;
-export const MOOD_STRIP = 12;
+const PREVIEW_CHARS = 120;
+const MOOD_STRIP = 12;
 
 /** A chat's last line and mood strip for the Chats list (`threadPreviews`, GET /api/threads). */
-export type ThreadPreview = {
+type ThreadPreview = {
   preview: string;
   preview_role: Message["role"];
   preview_agent_id: string | null;
@@ -53,7 +53,7 @@ export type ThreadPreview = {
 };
 
 /** One line, at most PREVIEW_CHARS, cut at a word with an ellipsis. */
-export function previewText(content: string): string {
+function previewText(content: string): string {
   const flat = content.replace(/\s+/g, " ").trim();
   if (flat.length <= PREVIEW_CHARS) return flat;
   const cut = flat.slice(0, PREVIEW_CHARS - 1);
@@ -74,10 +74,10 @@ export type ThreadSearchHit = Thread & {
 };
 
 /** What a purge removed: whole chats and the messages in them. */
-export type Purged = { threadIds: string[]; messageIds: string[] };
+type Purged = { threadIds: string[]; messageIds: string[] };
 
 /** How the owner's words arrived. Assistant replies keep the default. */
-export type MessageSource = "typed" | "voice";
+type MessageSource = "typed" | "voice";
 
 export type Message = {
   id: string;

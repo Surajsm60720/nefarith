@@ -18,16 +18,7 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 /** Bodies past this are refused rather than parsed: results are trimmed to a few fields anyway. */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-export class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "HttpError";
-    this.status = status;
-  }
-}
-
-export type JsonResponse = { status: number; headers: Headers; body: unknown };
+type JsonResponse = { status: number; headers: Headers; body: unknown };
 
 /** Reads the body as text up to the cap; past it, the read stops and the call fails plainly. */
 async function cappedText(response: Response): Promise<string> {
@@ -65,7 +56,7 @@ export async function requestJson(fetchImpl: FetchLike, url: string, init: Reque
   return { status, headers, body };
 }
 
-export type TextResponse = { status: number; headers: Headers; text: string };
+type TextResponse = { status: number; headers: Headers; text: string };
 
 /** GET (or POST) and read the body as text (a metrics page, not JSON), under the same cap and error words. */
 export async function requestText(fetchImpl: FetchLike, url: string, init: RequestInit): Promise<TextResponse> {
@@ -193,7 +184,7 @@ export class FetchRefused extends Error {
 
 const GUARD_TIMEOUT_MS = 10_000;
 /** How long a kept-alive connection may sit idle before it's closed. */
-export const IDLE_MS = 15_000;
+const IDLE_MS = 15_000;
 const MAX_REDIRECTS = 5;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
@@ -270,7 +261,7 @@ function v6Head(address: string): number | null {
 }
 
 /** 198.18/15: set aside for benchmarking, and what fake-IP proxies (Surge, Clash) answer for every name. */
-export function fakeIpAddress(address: string): boolean {
+function fakeIpAddress(address: string): boolean {
   const n = v4(sameAddressForm(address));
   return n !== null && inV4(n, "198.18.0.0", 15);
 }
@@ -321,7 +312,7 @@ function machineAddresses(): string[] {
 const defaultPort = (url: URL) => Number(url.port || (url.protocol === "https:" ? 443 : 80));
 
 /** Plain http to an address off the owner's network (a typed address whose name answers a public address, too). */
-export const HTTP_PUBLIC = "this address is plain http and isn't on your network, so the hub won't send to it. Use https, or an address on your network";
+const HTTP_PUBLIC = "this address is plain http and isn't on your network, so the hub won't send to it. Use https, or an address on your network";
 
 /** Why this address can't be reached for this URL under this reach, or null when it can. */
 function refusal(address: string, url: URL, reach: FetchReach, hubPort: number, own: () => string[]): string | null {

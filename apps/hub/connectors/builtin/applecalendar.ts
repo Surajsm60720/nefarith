@@ -89,7 +89,7 @@ export type MacEvent = {
 };
 
 /** The most of a title the Mac sends (CalendarEvent.json): a longer one arrives cut. */
-export const MAC_TITLE_CAP = 200;
+const MAC_TITLE_CAP = 200;
 
 /**
  * The Mac checks `name` against the event's whole title, but sends at most 200 characters of it: for a
@@ -361,7 +361,7 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
 type Listed = CalendarEvent & { startMs: number; endMs: number };
 
 /** A Mac event in the shared shape, on the owner's clock. */
-export function toEvent(event: MacEvent, timeZone: string): Listed {
+function toEvent(event: MacEvent, timeZone: string): Listed {
   const startMs = Date.parse(event.start);
   const endMs = Date.parse(event.end) || startMs;
   const allDay = Boolean(event.allDay);

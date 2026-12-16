@@ -383,4 +383,3 @@ export function createMcpServers(deps: {
     pidOf: (id: string) => servers.get(id)?.client?.pid() ?? null,
   };
 }
-export type McpServers = ReturnType<typeof createMcpServers>;

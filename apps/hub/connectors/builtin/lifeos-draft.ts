@@ -28,7 +28,7 @@ export const DRAFT_MS = 30 * 60_000;
 export const DONE_MS = 5 * 60_000;
 
 /** The fields asked about, in order. */
-export type DraftField = "title" | "category" | "subCategory" | "eventType" | "start" | "durationSeconds" | "recurrence" | "notifications" | "locations" | "expenses";
+type DraftField = "title" | "category" | "subCategory" | "eventType" | "start" | "durationSeconds" | "recurrence" | "notifications" | "locations" | "expenses";
 
 /** What a field is set to when they don't want it. */
 const DECLINED: Partial<Record<DraftField, unknown>> = { durationSeconds: null, recurrence: null, notifications: [], locations: [], expenses: null };
@@ -63,7 +63,7 @@ export function impliedCategory(params: { category?: string; subCategory?: strin
 }
 
 /** May this event take a reminder in LifeOS (its `allowsNotifications`)? */
-export function remindable(category: string | undefined, game: string | null | undefined, enums: Enums): boolean {
+function remindable(category: string | undefined, game: string | null | undefined, enums: Enums): boolean {
   if (category === "irl") return true;
   if (category !== "game" || !game) return false;
   const named = matchEnum(game, enums.games, "games");
@@ -99,7 +99,7 @@ const VALUE_FILLER = new Set(["the", "and", "event", "events"]);
  * Their own words say this game or event type: a word of it ("genshin", "update release" for updateRelease), or a
  * nickname LifeOS knows ("wuwa", "patch"). "Gen GenImpact" doesn't say Genshin Impact: it's checked with them.
  */
-export function saidValue(value: string, words: readonly string[], nicknames: "games" | "types"): boolean {
+function saidValue(value: string, words: readonly string[], nicknames: "games" | "types"): boolean {
   const text = words.join("\n");
   if ((nicknames === "games" ? JP_GAMES : JP_TYPES).some(([pattern, named]) => named === value && pattern.test(text))) return true;
   const tokens = text.toLowerCase().replace(/[’']/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -122,7 +122,7 @@ export function saidValue(value: string, words: readonly string[], nicknames: "g
  * their words don't say (`words`, `checks`), then (once what it needs is known) what it supports and hasn't been
  * asked (`asked`). Empty when the event is complete.
  */
-export function nextQuestions(
+function nextQuestions(
   params: AddParams,
   enums: Enums,
   asked: ReadonlySet<DraftField> = new Set(),

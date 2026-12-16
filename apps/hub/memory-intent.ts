@@ -85,16 +85,6 @@ const JP_NOT_LASTING =
   /^(?:が|は|も|って|あなた|君|きみ|お前|おまえ|これ|それ|あれ|今日|今|この|その|あの|ネフ|ユリ|エリー|カペラ|エイミー|アメジスト|サニー|ソノラ|自分|人生|生きる|みんな|天気|仕事|私|わたし|僕|俺|あたし|彼|彼女|彼氏|ママ|パパ|母|父|お母さん|お父さん|兄|姉|弟|妹|夫|妻|旦那|嫁|友達|友だち|上司|先生|同僚|家族|あいつ|あの人|体|身体|薬|全部|もう)|(?:さん|ちゃん|くん|君|先輩)$/;
 
 /**
- * What the owner says they like, dislike, are allergic to or eat, in their
- * own words ("fish food", 魚), or null. Not a question, a joke, a feeling
- * about today or this thing here, a person, sarcasm, or distress ("I hate my
- * body", もう無理).
- */
-export function statedObject(text: string): string | null {
-  return statedObjects(text)[0] ?? null;
-}
-
-/**
  * Every like, dislike, allergy or diet the owner states in this message, in
  * their own words: "I don't really like fish meat, but anything like chicken,
  * mutton, beef, or pork is right up my alley" gives "fish meat" and

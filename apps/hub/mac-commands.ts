@@ -74,7 +74,7 @@ export function commandCore(sentence: string): string {
 }
 
 /** Who a command is about. */
-export type CommandTarget = { kind: "app"; name: string } | { kind: "front" } | { kind: "self" } | { kind: "recent" };
+type CommandTarget = { kind: "app"; name: string } | { kind: "front" } | { kind: "self" } | { kind: "recent" };
 
 export type MacCommand =
   | { kind: "open_app"; name: string }
@@ -377,7 +377,7 @@ export function parseMacCommands(text: string, apps: string[], options: MacComma
   return repeat.length && repeat.length < commands.length ? commands.filter((command) => command.kind !== "repeat") : commands.slice(0, repeat.length ? 1 : undefined);
 }
 
-export type MacCommandOptions = {
+type MacCommandOptions = {
   /** "Sound, screen and music" is on: read those commands too (system-controls.ts). */
   system?: boolean;
   /** Music is playing on the Mac, or this chat was just about it: bare "next one", "resume", "it's too loud" count. */
@@ -441,7 +441,7 @@ const LAYOUT_WORDS: [ArrangeLayout, RegExp][] = [
   ["grid", /\bgrid\b|\b2\s*(?:x|by|×)\s*2\b|two by two|four corners|\bquarters\b|\bquadrants\b/],
 ];
 
-export function layoutsIn(text: string): ArrangeLayout[] {
+function layoutsIn(text: string): ArrangeLayout[] {
   const lower = text.toLowerCase().replace(/[’]/g, "'");
   return LAYOUT_WORDS.flatMap(([layout, re]) => {
     const at = lower.search(re);

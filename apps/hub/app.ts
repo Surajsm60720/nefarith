@@ -90,9 +90,9 @@ const deleteThreadsBody = z.union([
 const restoreThreadsBody = z.object({ ids: z.array(threadId).min(1).max(500) }).strict();
 const DAY_MS = 86_400_000;
 /** Bumped when the API changes in a way an older phone app can't follow; in GET /api/health. */
-export const API_VERSION = 1;
+const API_VERSION = 1;
 /** How long a deleted chat can be brought back before it is purged. */
-export const UNDO_MS = 30_000;
+const UNDO_MS = 30_000;
 const handoffBody = z.object({
   agentId: z.string().trim().min(1),
   reason: z.string().trim().max(200).optional(),

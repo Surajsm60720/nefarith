@@ -11,7 +11,7 @@ import type { VoiceDesignRef } from "./delivery.ts";
  * `npm run voices:download`.
  */
 
-export type VoiceModelItem = {
+type VoiceModelItem = {
   key: string;
   kind: "model";
   title: string;
@@ -32,7 +32,7 @@ export type VoiceReferences = {
   missing: string[];
 };
 
-export type VoiceModelsReport =
+type VoiceModelsReport =
   | {
       available: true;
       root: string;
@@ -44,8 +44,8 @@ export type VoiceModelsReport =
     }
   | { available: false; reason: string; command: string; setup: string; checkedAt: string };
 
-export const DOWNLOAD_COMMAND = "npm run voices:download";
-export const SETUP_COMMAND = "python3.11 -m venv tmp/kokoro/venv && tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock";
+const DOWNLOAD_COMMAND = "npm run voices:download";
+const SETUP_COMMAND = "python3.11 -m venv tmp/kokoro/venv && tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock";
 
 /** Runs the CLI and returns its stdout. Injected in tests. */
 export type StatusRunner = (python: string, args: string[], stdin: string) => Promise<string>;

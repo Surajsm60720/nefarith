@@ -5,7 +5,7 @@
  * milliseconds from the turn's start, and kept on the reply's usage line
  * (`meta.phases`) so latency can be read back per turn.
  */
-export type TurnPhase = "context" | "firstText" | "firstSentence" | "voiceAsked" | "firstAudio";
+type TurnPhase = "context" | "firstText" | "firstSentence" | "voiceAsked" | "firstAudio";
 
 export function createTurnTrace(startedAt: number = performance.now(), now: () => number = () => performance.now()) {
   const marks: Partial<Record<TurnPhase, number>> = {};
@@ -23,5 +23,3 @@ export function createTurnTrace(startedAt: number = performance.now(), now: () =
     },
   };
 }
-
-export type TurnTrace = ReturnType<typeof createTurnTrace>;

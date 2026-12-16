@@ -21,21 +21,21 @@ import { queryInput, runQuery, shapeAlerts, unwrapProm, type PromGet } from "./p
  * From Grafana 13 the `/api` routes are deprecated in favour of `/apis`; they keep working.
  */
 
-export const dashboardsInput = withAliases(z.object({ query: z.string().trim().max(100).optional() }).strict(), {
+const dashboardsInput = withAliases(z.object({ query: z.string().trim().max(100).optional() }).strict(), {
   q: "query",
   search: "query",
   name: "query",
   title: "query",
 });
-export const recentInput = z.object({ hours: z.number().int().min(1).max(168).optional() }).strict();
+const recentInput = z.object({ hours: z.number().int().min(1).max(168).optional() }).strict();
 
-export type GrafanaDeps = { fetch: FetchLike; now: () => number };
+type GrafanaDeps = { fetch: FetchLike; now: () => number };
 const realDeps: GrafanaDeps = { fetch: guardedFetch, now: () => Date.now() };
 
-export const NO_CREDENTIALS = "it needs a service account token, or a username and password";
+const NO_CREDENTIALS = "it needs a service account token, or a username and password";
 
 /** A service account token (Bearer) wins over a Grafana user's basic auth. */
-export function grafanaAuth(ctx: Pick<AdapterContext, "secret">): string {
+function grafanaAuth(ctx: Pick<AdapterContext, "secret">): string {
   const token = ctx.secret("token")?.trim();
   if (token) return `Bearer ${token}`;
   const username = ctx.secret("username");
@@ -44,7 +44,7 @@ export function grafanaAuth(ctx: Pick<AdapterContext, "secret">): string {
   throw new Error(NO_CREDENTIALS);
 }
 
-export function grafanaError(status: number, body: unknown): Error {
+function grafanaError(status: number, body: unknown): Error {
   if (status === 401) return new Error("it answered 401: the token or password is wrong or expired");
   if (status === 403) return new Error("it answered 403: this account isn't allowed to read that (a Viewer role is enough for everything here)");
   const reason = bodyReason(body);
@@ -81,7 +81,7 @@ async function ok(get: GrafanaGet, path: string, params?: Record<string, string 
 type DataSource = { uid?: unknown; name?: unknown; type?: unknown; isDefault?: unknown };
 
 /** The default Prometheus data source, else the first one. */
-export function pickPrometheus(list: DataSource[]): { uid: string; name: string } | null {
+function pickPrometheus(list: DataSource[]): { uid: string; name: string } | null {
   const proms = list.filter((source) => source.type === "prometheus" && typeof source.uid === "string" && source.uid);
   const chosen = proms.find((source) => source.isDefault === true) ?? proms[0];
   return chosen ? { uid: String(chosen.uid), name: clip(chosen.name, 60) } : null;
@@ -92,7 +92,7 @@ export function pickPrometheus(list: DataSource[]): { uid: string; name: string 
  * `datasources:read`, which a Viewer may not have); else the data sources the signed-in user's
  * front end is given (`/api/frontend/settings`, readable by any user).
  */
-export async function findPrometheus(get: GrafanaGet, configured: string | undefined): Promise<{ uid: string; name: string }> {
+async function findPrometheus(get: GrafanaGet, configured: string | undefined): Promise<{ uid: string; name: string }> {
   if (configured?.trim()) return { uid: configured.trim(), name: "configured" };
   const listed = await get("/api/datasources");
   if (listed.status >= 200 && listed.status < 300 && Array.isArray(listed.body)) {
@@ -112,7 +112,7 @@ export async function findPrometheus(get: GrafanaGet, configured: string | undef
 }
 
 /** Prometheus's API through Grafana's data source proxy. */
-export function proxiedProm(get: GrafanaGet, uid: string): PromGet {
+function proxiedProm(get: GrafanaGet, uid: string): PromGet {
   return async (path, params) => {
     const { status, body } = await get(`/api/datasources/proxy/uid/${encodeURIComponent(uid)}${path}`, params);
     if (status === 401 || status === 403) throw grafanaError(status, body);
@@ -122,7 +122,7 @@ export function proxiedProm(get: GrafanaGet, uid: string): PromGet {
 
 type Hit = { uid?: unknown; title?: unknown; url?: unknown; folderTitle?: unknown; tags?: unknown };
 
-export function shapeDashboards(body: unknown, base: string, query: string | undefined) {
+function shapeDashboards(body: unknown, base: string, query: string | undefined) {
   const hits = Array.isArray(body) ? (body as Hit[]) : [];
   return {
     ...(query ? { query } : {}),
@@ -138,7 +138,7 @@ export function shapeDashboards(body: unknown, base: string, query: string | und
 
 type Annotation = { time?: unknown; timeEnd?: unknown; text?: unknown; tags?: unknown; alertName?: unknown; newState?: unknown; dashboardUID?: unknown };
 
-export function shapeAnnotations(body: unknown, hours: number, now: number) {
+function shapeAnnotations(body: unknown, hours: number, now: number) {
   const list = Array.isArray(body) ? (body as Annotation[]) : [];
   const sorted = [...list].sort((a, b) => Number(b.time ?? 0) - Number(a.time ?? 0));
   return {

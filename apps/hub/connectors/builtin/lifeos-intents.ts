@@ -41,7 +41,7 @@ const recurrenceInput = withAliases(
 );
 
 /** LifeOS's reminder triggers (its NotificationTriggerKind), as an intent's `notifications` names them. */
-export const TRIGGER_KINDS = ["fixedTime", "relativeToStart", "ifNotCompletedBy", "fixedDateTime", "relativeToEnd"] as const;
+const TRIGGER_KINDS = ["fixedTime", "relativeToStart", "ifNotCompletedBy", "fixedDateTime", "relativeToEnd"] as const;
 const reminderInput = z
   .object({
     triggerKind: z.enum(TRIGGER_KINDS),
@@ -87,7 +87,7 @@ const DELETE_VERB_KEYS = /^(?:action|op|operation|mode|change|kind|intent|status
 const DELETE_WORD = /delet|remov|cancel|trash|eras|discard|destroy/i;
 
 /** Her params try to delete: a delete flag that's set, or an action named as one. */
-export function triesDelete(raw: Record<string, unknown>): boolean {
+function triesDelete(raw: Record<string, unknown>): boolean {
   return Object.entries(raw).some(([key, value]) => (DELETE_FLAGS.test(key) && value !== false && value !== null && value !== undefined) || (DELETE_VERB_KEYS.test(key) && typeof value === "string" && DELETE_WORD.test(value)));
 }
 
@@ -203,7 +203,7 @@ export type IntentFields = {
 };
 
 /** One reminder as LifeOS's intent reads it (NefarithIntentApplier `notificationKeys`). */
-export type IntentReminder = {
+type IntentReminder = {
   triggerKind: (typeof TRIGGER_KINDS)[number];
   triggerDate?: string;
   triggerInterval?: number;

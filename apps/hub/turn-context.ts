@@ -9,7 +9,7 @@ import { dateFormat } from "./intl-cache.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
-export type FriendshipLevel = { name: string; min: number; line: string };
+type FriendshipLevel = { name: string; min: number; line: string };
 
 const LEVELS: FriendshipLevel[] = [
   {
@@ -86,7 +86,7 @@ export function replyLanguage(locale: "en" | "jp", ownerText: string, house = cu
 }
 
 /** `[memory preference #3]`, `[memory task #12]`: the id lets her close a task (`done 12`) or correct a line (`fix #3 …`). */
-export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
+function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
   return `[memory ${memory.kind} #${memory.id}]`;
 }
 

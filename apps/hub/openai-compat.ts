@@ -464,7 +464,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
 }
 
 /** The companions' system prompt and tools run to about 8k tokens, plus the conversation. */
-export const MIN_CONTEXT = 16384;
+const MIN_CONTEXT = 16384;
 
 /** The context window Ollama loaded `model` with, when it's loaded (`/api/ps`). */
 async function ollamaContext(fetchImpl: Fetch, base: string, model: string): Promise<number | null> {

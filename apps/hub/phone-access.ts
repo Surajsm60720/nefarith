@@ -11,7 +11,7 @@ import { isLoopback, markNetworkSocket, type PhoneAccess } from "./devices.ts";
  * treated as this machine's, then handed to the hub's own HTTP server.
  */
 
-export const NO_ACCESS: PhoneAccess = { tailnet: false, lan: false };
+const NO_ACCESS: PhoneAccess = { tailnet: false, lan: false };
 
 const V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 

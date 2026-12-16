@@ -41,9 +41,9 @@ export const PAGE_BYTES = 64 * 1024;
 /** The page's text as JSON stays under this, so the gateway never cuts it. */
 const PAGE_JSON_MAX = 76_000;
 /** The most a new file may hold. */
-export const ADD_MAX_BYTES = 256 * 1024;
+const ADD_MAX_BYTES = 256 * 1024;
 /** How long an edited file's copy is kept for undo (the gateway's UNDO_KEEP_MS). */
-export const BACKUP_KEEP_MS = 2 * 60 * 60_000;
+const BACKUP_KEEP_MS = 2 * 60 * 60_000;
 const LIST_MAX = 150;
 const SEARCH_MAX = 40;
 /** How much of a folder tree one search walks before it stops. */
@@ -52,7 +52,7 @@ const SEARCH_DEPTH = 12;
 /** Text quoted in a read-back. */
 const SNIPPET = 60;
 /** New text up to this long is read back whole; longer, its first and last lines and its size. */
-export const READ_BACK_WHOLE = 300;
+const READ_BACK_WHOLE = 300;
 /** A read-back's room: the whole text (line breaks read as " / "), the file's name and the words around them. */
 const READ_BACK_MAX = READ_BACK_WHOLE * 3 + 200;
 

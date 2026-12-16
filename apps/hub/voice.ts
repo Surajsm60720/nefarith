@@ -32,7 +32,7 @@ export function engineName(used: string | null, asked: string): string {
 }
 
 /** A WAV's length in ms from its header (`fmt ` byte rate, `data` size). Null when it isn't one. */
-export function wavDurationMs(audio: Buffer): number | null {
+function wavDurationMs(audio: Buffer): number | null {
   if (audio.length < 44 || audio.toString("ascii", 0, 4) !== "RIFF" || audio.toString("ascii", 8, 12) !== "WAVE") return null;
   let byteRate = 0;
   let offset = 12;
@@ -51,11 +51,11 @@ export function wavDurationMs(audio: Buffer): number | null {
 }
 
 /** 16-bit mono PCM: bytes to ms at the stream's sample rate. */
-export function pcmDurationMs(bytes: number, sampleRate: number): number {
+function pcmDurationMs(bytes: number, sampleRate: number): number {
   return Math.round((bytes / 2 / sampleRate) * 1000);
 }
 
-export type SpeechError = {
+type SpeechError = {
   status: number;
   message: string;
 };
@@ -434,7 +434,7 @@ export function getSpeechError(error: unknown): SpeechError {
   };
 }
 
-export type HubVoice = ReturnType<typeof createVoice>;
+type HubVoice = ReturnType<typeof createVoice>;
 
 /**
  * A voice whose engine can change while the hub runs (Settings › Voice, from any

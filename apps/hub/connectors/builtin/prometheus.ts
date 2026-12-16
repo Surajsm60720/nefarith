@@ -35,7 +35,7 @@ function byInstance(data: unknown): Map<string, { value: number; metric: Record<
 export const NO_NODE_METRICS =
   "No node_exporter metrics here (node_boot_time_seconds, node_cpu_seconds_total and the rest), so there's no CPU, memory, disk or uptime per machine. Running node_exporter on each machine and scraping it adds them.";
 
-export type NodeStat = {
+type NodeStat = {
   instance: string;
   name?: string;
   up?: string;
@@ -51,7 +51,7 @@ export type NodeStat = {
 const pct = (value: number) => Math.round(value * 10) / 10;
 
 /** Per machine numbers from node_exporter; `null` when none of its metrics are there. */
-export async function nodeStats(get: PromGet, now: number): Promise<NodeStat[] | null> {
+async function nodeStats(get: PromGet, now: number): Promise<NodeStat[] | null> {
   const run = (promql: string) => get("/api/v1/query", { query: promql, limit: String(SERVER_SERIES_LIMIT) }).catch(() => null);
   const [uptime, cpu, memory, disk, names, battery, batteryState, temperature] = await Promise.all([
     run(NODE_QUERIES.uptime),
@@ -121,7 +121,7 @@ export async function nodeStats(get: PromGet, now: number): Promise<NodeStat[] |
   return [...nodes.values()].sort((a, b) => (a.name ?? a.instance).localeCompare(b.name ?? b.instance)).slice(0, 20);
 }
 
-export type AlertView = { name: string; state: string; severity?: string; instance?: string; summary?: string; since?: string | null; value?: number | string | null };
+type AlertView = { name: string; state: string; severity?: string; instance?: string; summary?: string; since?: string | null; value?: number | string | null };
 
 /** Alerts from `/api/v1/alerts`-shaped data (`{alerts: [...]}`), firing first, then pending. `skipStates` drops e.g. Grafana's "Normal". */
 export function shapeAlerts(data: unknown, now: number, skipStates: readonly string[] = ["inactive"]) {
@@ -152,7 +152,7 @@ export function shapeAlerts(data: unknown, now: number, skipStates: readonly str
 type Target = { labels?: Record<string, string>; scrapePool?: string; health?: string; lastError?: string; lastScrape?: string };
 
 /** Targets that are down, with their last scrape error; counts of the rest. */
-export function shapeTargets(data: unknown, now: number) {
+function shapeTargets(data: unknown, now: number) {
   const active = Array.isArray((data as { activeTargets?: unknown })?.activeTargets) ? ((data as { activeTargets: Target[] }).activeTargets) : [];
   const down = active.filter((target) => target.health === "down");
   return {
@@ -203,7 +203,7 @@ export async function uptime(get: PromGet, now: number) {
 }
 
 /** What a 4xx/5xx from the Prometheus API (or a proxy in front of it) means, in a few words. */
-export function promError(status: number, body: unknown): Error {
+function promError(status: number, body: unknown): Error {
   if (status === 401 || status === 403) return new Error(`it answered ${status}: the sign-in is wrong or missing`);
   const reason = bodyReason(body);
   return new Error(`it answered ${status}${reason ? `: ${reason}` : ""}`);
@@ -217,11 +217,11 @@ export function unwrapProm(status: number, body: unknown): unknown {
   return record.data;
 }
 
-export type PrometheusDeps = { fetch: FetchLike; now: () => number };
+type PrometheusDeps = { fetch: FetchLike; now: () => number };
 const realDeps: PrometheusDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 /** The Authorization header: a bearer token (a proxy in front) wins over basic auth (Prometheus's own web config). */
-export function prometheusAuth(ctx: Pick<AdapterContext, "secret">): string | undefined {
+function prometheusAuth(ctx: Pick<AdapterContext, "secret">): string | undefined {
   const token = ctx.secret("token")?.trim();
   if (token) return `Bearer ${token}`;
   const username = ctx.secret("username");
@@ -229,7 +229,7 @@ export function prometheusAuth(ctx: Pick<AdapterContext, "secret">): string | un
   return undefined;
 }
 
-export function prometheusGet(deps: PrometheusDeps, ctx: AdapterContext): PromGet {
+function prometheusGet(deps: PrometheusDeps, ctx: AdapterContext): PromGet {
   const base = baseUrl(ctx.config.url);
   const auth = prometheusAuth(ctx);
   return async (path, params) => {

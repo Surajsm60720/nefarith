@@ -228,7 +228,7 @@ function stripNarration(text: string): string {
     .replace(EMPHASIS, "$1");
 }
 
-export function parseSpeech(raw: string, final: boolean): ParsedReply {
+function parseSpeech(raw: string, final: boolean): ParsedReply {
   const visible = stripNarration(holdPartialTag(unwrapTags(raw), final));
   const segments = segmentVisible(visible);
   const chars: WeightedChar[] = [];

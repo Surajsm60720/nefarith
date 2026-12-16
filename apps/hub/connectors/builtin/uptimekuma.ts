@@ -20,9 +20,9 @@ import { ago, basicAuth, baseUrl, bodyReason, clip, duration, guardedFetch, requ
  * UTC as "YYYY-MM-DD HH:mm:ss.SSS"; 1.x sends one pinned `incident`, 2.x an `incidents` list.
  */
 
-export type MonitorState = "up" | "down" | "pending" | "maintenance";
+type MonitorState = "up" | "down" | "pending" | "maintenance";
 const STATES: Record<number, MonitorState> = { 0: "down", 1: "up", 2: "pending", 3: "maintenance" };
-export const stateOf = (code: unknown): MonitorState | null => (typeof code === "number" ? (STATES[code] ?? null) : null);
+const stateOf = (code: unknown): MonitorState | null => (typeof code === "number" ? (STATES[code] ?? null) : null);
 
 /** Kuma's UTC times ("2026-12-06 11:59:00.123", or ISO) as epoch ms; null when unreadable. */
 export function kumaTime(text: unknown): number | null {
@@ -80,7 +80,7 @@ type Heartbeats = { heartbeatList?: Record<string, Beat[]>; uptimeList?: Record<
 const pct = (ratio: number) => Math.round(ratio * 1000) / 10;
 
 /** The status page's monitors with their state from the latest beat, since when, and 24-hour uptime. */
-export function pageMonitors(page: Page, beats: Heartbeats): Monitor[] {
+function pageMonitors(page: Page, beats: Heartbeats): Monitor[] {
   const out: Monitor[] = [];
   const seen = new Set<string>();
   for (const group of page.publicGroupList ?? []) {
@@ -111,7 +111,7 @@ export function pageMonitors(page: Page, beats: Heartbeats): Monitor[] {
 const METRIC_NAMES = ["monitor_status", "monitor_uptime_ratio", "monitor_response_time", "monitor_cert_days_remaining"] as const;
 
 /** Every monitor from `/metrics`, by id (2.x labels it) or else by name (1.x). */
-export function metricMonitors(text: string): Monitor[] {
+function metricMonitors(text: string): Monitor[] {
   const byKey = new Map<string, Monitor>();
   const rows = parseMetrics(text, METRIC_NAMES);
   const keyOf = (labels: Record<string, string>) => (labels.monitor_id ? `id:${labels.monitor_id}` : `name:${clip(labels.monitor_name, 80)}`);
@@ -131,7 +131,7 @@ export function metricMonitors(text: string): Monitor[] {
 }
 
 /** Both lists as one: the full list from metrics, since when from the page; matched by id, else by name (1.x metrics have no id). */
-export function mergeMonitors(fromMetrics: Monitor[] | null, fromPage: Monitor[] | null): Monitor[] {
+function mergeMonitors(fromMetrics: Monitor[] | null, fromPage: Monitor[] | null): Monitor[] {
   if (!fromMetrics) return fromPage ?? [];
   if (!fromPage) return fromMetrics;
   const pageById = new Map(fromPage.filter((monitor) => monitor.id).map((monitor) => [monitor.id!, monitor]));
@@ -151,7 +151,7 @@ export function mergeMonitors(fromMetrics: Monitor[] | null, fromPage: Monitor[]
 const RANK: Record<MonitorState, number> = { down: 0, pending: 1, maintenance: 2, up: 3 };
 
 /** "2 of 12 down: Jellyfin (20 minutes), NAS." / "All 12 up." */
-export function shapeStatus(monitors: Monitor[], now: number, extra: { title?: string; incident?: ReturnType<typeof shapeIncident>; maintenance?: string[]; note?: string } = {}) {
+function shapeStatus(monitors: Monitor[], now: number, extra: { title?: string; incident?: ReturnType<typeof shapeIncident>; maintenance?: string[]; note?: string } = {}) {
   const counts = { up: 0, down: 0, pending: 0, maintenance: 0, unknown: 0 };
   for (const monitor of monitors) counts[monitor.state ?? "unknown"] += 1;
   const sorted = [...monitors].sort((a, b) => (a.state ? RANK[a.state] : 4) - (b.state ? RANK[b.state] : 4) || a.name.localeCompare(b.name));
@@ -190,7 +190,7 @@ export function shapeStatus(monitors: Monitor[], now: number, extra: { title?: s
 }
 
 /** The newest pinned incident (1.x `incident`, 2.x `incidents`), short. */
-export function shapeIncident(page: Page, now: number) {
+function shapeIncident(page: Page, now: number) {
   const list = [...(Array.isArray(page.incidents) ? page.incidents : []), ...(page.incident ? [page.incident] : [])];
   const newest = list.sort((a, b) => (kumaTime(b.createdDate) ?? 0) - (kumaTime(a.createdDate) ?? 0))[0];
   if (!newest) return undefined;
@@ -204,7 +204,7 @@ export function shapeIncident(page: Page, now: number) {
 }
 
 /** Times each page monitor went down in its last 100 beats, and when it came back, newest first. */
-export function recentDowns(page: Page, beats: Heartbeats, now: number) {
+function recentDowns(page: Page, beats: Heartbeats, now: number) {
   const names = new Map<string, string>();
   for (const group of page.publicGroupList ?? []) for (const monitor of group.monitorList ?? []) names.set(String(monitor.id ?? ""), clip(monitor.name, 80));
   const downs: { name: string; startMs: number; endMs: number | null }[] = [];
@@ -235,7 +235,7 @@ export function recentDowns(page: Page, beats: Heartbeats, now: number) {
 export const NEEDS_A_WAY_IN =
   "Uptime Kuma needs a status page slug or an API key before it can be read. In Uptime Kuma, make a status page with your monitors on it and put its slug here, or make an API key under Settings › API Keys";
 
-export type UptimeKumaDeps = { fetch: FetchLike; now: () => number };
+type UptimeKumaDeps = { fetch: FetchLike; now: () => number };
 const realDeps: UptimeKumaDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 /** A status page slug as typed: "homelab", or pasted as ".../status/homelab". */

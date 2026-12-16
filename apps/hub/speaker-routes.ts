@@ -24,7 +24,7 @@ export function stopCancelsReadBack(reason: string | undefined): boolean {
   return reason !== "reply" && reason !== "replay" && reason !== "moved";
 }
 
-export type SpeakerView = {
+type SpeakerView = {
   /** This device plays her voice (and says reminders). */
   here: boolean;
   /** Goes up with every claim: a device ignores events older than its own claim. */

@@ -17,7 +17,7 @@ import { inputValidator, schemaShape, shortText, type JsonSchema } from "./schem
  */
 
 /** About how much of a result she gets. */
-export const MCP_RESULT_CAP = 6000;
+const MCP_RESULT_CAP = 6000;
 /** What's read from a result before it's cut down. */
 const RAW_TEXT_MAX = 24_000;
 const ACTION_ID_MAX = 48;
@@ -28,7 +28,7 @@ export const SPOKEN_MAX = 700;
 const SPOKEN_DEPTH = 6;
 const LABEL_MAX = 60;
 
-export type McpClass = "read" | "change";
+type McpClass = "read" | "change";
 export const toolClass = (tool: Pick<McpToolInfo, "readOnly">): McpClass => (tool.readOnly ? "read" : "change");
 
 /** How a tool runs, from its class and the owner's pick. */
@@ -170,7 +170,7 @@ export function shapeResult(result: McpCallResult): { text?: string; data?: unkn
   return out;
 }
 
-export type McpAdapterArgs = {
+type McpAdapterArgs = {
   id: string;
   install: string;
   installedAt: string;
@@ -179,7 +179,7 @@ export type McpAdapterArgs = {
 };
 
 /** The tools she may use (turned on), each with its action id. */
-export function enabledTools(config: McpServerConfig): { tool: McpToolInfo; action: string; pick: McpToolPick }[] {
+function enabledTools(config: McpServerConfig): { tool: McpToolInfo; action: string; pick: McpToolPick }[] {
   const ids = actionIds(config.tools.map((tool) => tool.name));
   return config.tools
     .map((tool) => ({ tool, action: ids.get(tool.name)!, pick: config.picks[tool.name] ?? { enabled: false, ask: "auto" as const } }))

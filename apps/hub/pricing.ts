@@ -13,18 +13,18 @@
  */
 
 export const PRICES_AS_OF = "2026-11-03";
-export const PRICE_SOURCE = "Anthropic API list prices (platform.claude.com pricing), checked 9 Dec 2026";
+const PRICE_SOURCE = "Anthropic API list prices (platform.claude.com pricing), checked 9 Dec 2026";
 
 /** Multipliers on a card's input rate for cache writes. */
-export const CACHE_WRITE_5M = 1.25;
-export const CACHE_WRITE_1H = 2;
+const CACHE_WRITE_5M = 1.25;
+const CACHE_WRITE_1H = 2;
 /** Batch API discount on every part. */
-export const BATCH = 0.5;
+const BATCH = 0.5;
 
 /** USD per million tokens. */
 export type Card = { input: number; output: number; cacheRead: number };
 
-export type ModelPrice = {
+type ModelPrice = {
   name: string;
   standard: Card;
   /** A second card for long prompts: used when a request's whole input is over `above` tokens. */

@@ -11,10 +11,10 @@ import { dateFormat } from "../../intl-cache.ts";
  */
 
 const DAY_MS = 86_400_000;
-export const MAX_SEARCH_DAYS = 366;
+const MAX_SEARCH_DAYS = 366;
 export const MAX_FREE_DAYS = 31;
 /** The longest stretch one agenda reads. */
-export const MAX_AGENDA_DAYS = 31;
+const MAX_AGENDA_DAYS = 31;
 
 /** "2026-12-09" (a day), "2026-12-09T10:00" (the owner's clock), or with an offset / Z. */
 const TIME_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
@@ -220,10 +220,8 @@ export const EDIT_HELP = (series: string) =>
 /** A change that reached the calendar without the id its read-back found. */
 export const LOOK_UP_FIRST = "That change has no event id: it has to be read back first. Nothing changed.";
 
-export type AgendaInput = z.infer<typeof agendaInput>;
-export type SearchInput = z.infer<typeof searchInput>;
-export type FreeInput = z.infer<typeof freeInput>;
-export type AddInput = z.infer<typeof addInput>;
+type AgendaInput = z.infer<typeof agendaInput>;
+type AddInput = z.infer<typeof addInput>;
 export type EditInput = z.infer<typeof editInput>;
 export type DeleteInput = z.infer<typeof deleteInput>;
 
@@ -386,7 +384,7 @@ export function deleteSummary(params: unknown): string {
 }
 
 /** The event a change touches, as the calendar has it now. */
-export type FoundEvent = { title: string; when: string };
+type FoundEvent = { title: string; when: string };
 /**
  * What a change to a repeating event touches: this one, every repeat (the whole series, past and
  * future), or this one and every repeat after it.
@@ -454,7 +452,7 @@ export function withName<T extends { name?: string }>(input: T, title: string): 
  * An event she named by its title and day, to be looked up: the day ("YYYY-MM-DD"), the moment it starts
  * when she gave one, and the calendar it's in when she named one.
  */
-export type EventQuery = { name: string; day: string; atMs?: number; calendar?: string; timeZone?: string };
+type EventQuery = { name: string; day: string; atMs?: number; calendar?: string; timeZone?: string };
 
 /**
  * The title and day of the event an edit or delete means, when she gave no id. `byStart`: an edit with

@@ -16,7 +16,7 @@ import { estimateUsd, callRequest, tokenColumns, type LogUsage } from "./usage.t
  */
 
 /** A reminder never waits longer than this for her words. */
-export const REMINDER_LINE_TIMEOUT_MS = 4000;
+const REMINDER_LINE_TIMEOUT_MS = 4000;
 const MAX_TOKENS = 120;
 const MAX_CHARS = 260;
 

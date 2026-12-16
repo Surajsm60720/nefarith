@@ -16,7 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 export type PhoneAccess = { tailnet: boolean; lan: boolean };
 
 export const DEVICE_PLATFORMS = ["ios", "web"] as const;
-export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
 
 export type Device = {
   id: string;
@@ -61,7 +61,7 @@ export function hashToken(token: string): string {
 }
 
 /** Equal strings, in time that doesn't depend on where they differ (both are hashed first). */
-export function sameSecret(a: string, b: string): boolean {
+function sameSecret(a: string, b: string): boolean {
   return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 }
 
@@ -192,11 +192,11 @@ export function hubNameFrom(host: string): string {
 // ---- Pairing codes ----
 
 export const PAIRING_TTL_MS = 10 * 60_000;
-export const PAIRING_MAX_WRONG = 5;
+const PAIRING_MAX_WRONG = 5;
 const REUSE_MIN_LEFT_MS = 2 * 60_000;
 
-export type PairingCode = { code: string; secret: string; expiresAt: string };
-export type PairingResult = { ok: true } | { ok: false; reason: "none" | "expired" | "wrong" | "burned"; attemptsLeft?: number };
+type PairingCode = { code: string; secret: string; expiresAt: string };
+type PairingResult = { ok: true } | { ok: false; reason: "none" | "expired" | "wrong" | "burned"; attemptsLeft?: number };
 
 /**
  * The one live pairing code, in memory only (a restart forgets it). Asking again returns the
@@ -378,7 +378,7 @@ export function tokenFrom(request: RequestLike): string | null {
   return null;
 }
 
-export const DEVICE_COOKIE = "nef_device";
+const DEVICE_COOKIE = "nef_device";
 const YEAR_S = 31_536_000;
 
 export function deviceCookie(token: string): string {

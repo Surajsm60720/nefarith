@@ -9,7 +9,7 @@ import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
  * each. The phone listener itself is phone-access.ts.
  */
 
-export type AddressKind = "tailscale" | "lan" | "local";
+type AddressKind = "tailscale" | "lan" | "local";
 export type HubAddress = { kind: AddressKind; url: string };
 
 const TAILSCALE_V4 = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/;
@@ -65,7 +65,7 @@ const TAILSCALE_CLIS = [
   "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
 ];
 
-export type RunCli = (file: string, args: string[], timeoutMs: number) => Promise<string>;
+type RunCli = (file: string, args: string[], timeoutMs: number) => Promise<string>;
 
 const runCli: RunCli = (file, args, timeoutMs) =>
   new Promise((resolve, reject) => {

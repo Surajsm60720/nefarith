@@ -130,7 +130,7 @@ function toIntensity(number: string | undefined, percent: boolean): number {
   return n;
 }
 
-export type LineVerdict =
+type LineVerdict =
   | { kind: "pending" }
   | { kind: "speech" }
   /** `rest`: speech that followed on the same line ("" when the line was only the mood). */
@@ -238,7 +238,7 @@ function isJunkLine(line: string): boolean {
 const FENCE = /^\s*`{3}[\w-]*\s*$/;
 const NAME_LABEL = new RegExp(`^\\s*(?:\\[(?:${CAST_RE})(?: said)?\\]|(?:${CAST_RE})\\s*[:：]|\\*\\*(?:${CAST_RE}):?\\*\\*:?|#{1,3}\\s*(?:${CAST_RE}))\\s*$`, "i");
 
-export type MoodExtraction = {
+type MoodExtraction = {
   /** The reply without mood lines; a line still undecided is left out. */
   text: string;
   /** The mood her first line with words gave: undefined while undecided, null when it had none. */

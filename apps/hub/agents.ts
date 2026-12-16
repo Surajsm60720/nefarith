@@ -10,9 +10,9 @@ export type AgentId = (typeof AGENT_IDS)[number];
 export type VoiceLocale = "en" | "jp";
 
 /** The speech server's language code: "j" for Japanese, "en" for English. */
-export type SpeechLang = "en" | "j";
+type SpeechLang = "en" | "j";
 
-export type VoiceMood = "quiet" | "bright" | "concerned";
+type VoiceMood = "quiet" | "bright" | "concerned";
 
 /**
  * Her Japanese voice, picked by ear on 10 Dec 2026 (tmp/jpvoice): Irodori-TTS from a Japanese
@@ -33,7 +33,7 @@ export type VoiceDesign = {
 };
 
 /** What the companion says on stage while idle, by local time of day. */
-export type IdleLines = Record<"morning" | "afternoon" | "evening" | "night", string>;
+type IdleLines = Record<"morning" | "afternoon" | "evening" | "night", string>;
 
 export type AgentRecord = {
   id: AgentId;
@@ -531,7 +531,7 @@ export const MEMORY_LINE_CAPS = { owner: 3, work: 2, done: 3, fix: 2 } as const;
 const MEMORY_LINE =
   /^(propose_remember|remember):?\s+(?:(preference|fact|task|development)\b:?\s+)?(?:\[?key=([^\s\]]+)\]?\s+)?(.+)$/i;
 /** "Remember to drink water!", "Remember you've got this": said to the owner, not a memory line. */
-export const SPOKEN_REMEMBER = /^(?:to|you|you're|youre|your|yourself|we|we're|this|it|it's|me)\b/i;
+const SPOKEN_REMEMBER = /^(?:to|you|you're|youre|your|yourself|we|we're|this|it|it's|me)\b/i;
 /** A bare `remember …` (no kind, no key, not a proposal) whose words are addressed to the owner. */
 function isSpokenRemember(match: RegExpMatchArray): boolean {
   return match[1]!.toLowerCase() === "remember" && !match[2] && !match[3] && SPOKEN_REMEMBER.test(match[4]!.trim());

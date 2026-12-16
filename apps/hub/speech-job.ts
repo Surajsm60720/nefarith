@@ -12,12 +12,12 @@ import type { createVoice, StreamStart } from "./voice.ts";
  * they are rendered again. "steady-1" (14 Dec 2026): every piece is seeded and pitch-checked by the voice
  * server (services/voice/steady.py), and a clip kept from before could hold a piece in the wrong pitch.
  */
-export const SPEECH_RENDER_REVISION = "steady-1";
+const SPEECH_RENDER_REVISION = "steady-1";
 
 type SpeechMessage = Pick<Message, "id" | "content" | "sentences" | "mood" | "mood_intensity"> & { thread_id?: string };
 
 /** One reply's audio actually rendered (a cache miss): what a paid voice bills for. */
-export type SpeechRender = {
+type SpeechRender = {
   messageId: string;
   threadId: string | null;
   agentId: string;

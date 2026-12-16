@@ -7,7 +7,7 @@ import type { AccountIdentity, AccountStatus, ConnectorAccount } from "./types.t
  * land here (secrets.ts keeps them in memory).
  */
 
-export type ConnectorRow = {
+type ConnectorRow = {
   id: string;
   enabled: boolean;
   /** Draft and write actions may run (off by default). */
@@ -19,7 +19,7 @@ export type ConnectorRow = {
   lastError: string | null;
 };
 
-export type ConnectorCall = {
+type ConnectorCall = {
   id: number;
   connector: string;
   action: string;
@@ -36,7 +36,7 @@ export type ConnectorCall = {
   createdAt: string;
 };
 
-export type ConnectorCallInput = Omit<ConnectorCall, "id" | "createdAt" | "account" | "summary"> & {
+type ConnectorCallInput = Omit<ConnectorCall, "id" | "createdAt" | "account" | "summary"> & {
   createdAt?: string;
   account?: string | null;
   summary?: string | null;
@@ -95,9 +95,9 @@ export function redactParams(params: unknown, hide: readonly string[] = []): str
 export const TIMED_OUT_ERROR = "It didn't answer in time.";
 
 /** How long a change's undo row is kept: past "undo"'s 30 minutes, with room for a slow chat. */
-export const UNDO_KEEP_MS = 2 * 60 * 60_000;
+const UNDO_KEEP_MS = 2 * 60 * 60_000;
 /** How many removed installs are remembered for the Mac app to clear their tokens. */
-export const REMOVED_KEPT = 200;
+const REMOVED_KEPT = 200;
 
 /** One change that ran, with how to put it back (`undo` JSON: the reversing action and params, or why it can't be). */
 export type UndoRow = {

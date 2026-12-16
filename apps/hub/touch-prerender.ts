@@ -66,7 +66,7 @@ export function touchClipsInOrder(agents: readonly AgentId[], locale: VoiceLocal
   return clips;
 }
 
-export type PassResult = "done" | "busy" | "skipped" | "full" | "stopped";
+type PassResult = "done" | "busy" | "skipped" | "full" | "stopped";
 
 export function createTouchPrerender(deps: PrerenderDeps) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.()));

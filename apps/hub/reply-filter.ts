@@ -677,7 +677,7 @@ const PLAN_SHAPES = [
   ),
 ];
 
-export function isPlanSentence(sentence: string): boolean {
+function isPlanSentence(sentence: string): boolean {
   const head = plainHead(sentence);
   return PLAN_SHAPES.some((shape) => shape.test(head));
 }
@@ -972,7 +972,7 @@ export function heardSentences(text: string, names: string[] = []): Set<string>[
 }
 
 /** Says again one she already said: most of its words are in one of `heard` (her own name aside). */
-export function repeatsHeard(sentence: string, heard: Set<string>[], names: string[] = []): boolean {
+function repeatsHeard(sentence: string, heard: Set<string>[], names: string[] = []): boolean {
   const own = new Set(names.map((name) => name.toLowerCase()));
   const words = [...sentenceWords(sentence)].filter((word) => !own.has(word));
   if (words.length < 3) return false;

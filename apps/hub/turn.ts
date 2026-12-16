@@ -86,7 +86,7 @@ function withLookMarker(content: string, look: TurnMessage["look"]): string {
 }
 
 /** Marks the owner's own lines where they sit among other companions' quoted ones. */
-export const OWNER_LABEL = "[The owner said]";
+const OWNER_LABEL = "[The owner said]";
 
 /** Her names as written in a line ("Capella"), each once. */
 function namesSaid(text: string, names: string[]): string[] {

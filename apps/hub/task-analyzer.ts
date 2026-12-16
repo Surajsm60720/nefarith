@@ -43,7 +43,7 @@ export type TaskAnalysis = {
 };
 
 /** A message scoring this or more is real work: full thinking. */
-export const WORK_AT = 3;
+const WORK_AT = 3;
 
 /** Strong terms score 2, weak (everyday) ones 1; a symptom ("keeps failing with…") scores like a strong term. */
 type Weighted = { name: string; strong: RegExp; weak?: RegExp; symptom?: RegExp };
@@ -130,7 +130,7 @@ const PRAISE_OTHER =
   /\b(nef|nefarith|yuri|capella|ellie|sonora|sunny)\b[^.?!]{0,60}\b(amazing|great|sweet|the best|so good|wonderful|brilliant|lovely|favou?rite|incredible|perfect)\b|\b(nef|nefarith|yuri|capella|ellie|sonora|sunny)\b[^?!]{0,100}\bshe(\'s| is| was|\'s been| has been)\s+(so |really |just |honestly |the )?(amazing|great|sweet|best|so good|wonderful|brilliant|lovely|incredible|perfect)\b|(ネフ|ユリ|エリー|カペラ|サニー|ソノラ)[^。？！]{0,30}(すごい|最高|優しい|好き|完璧)/i;
 
 /** Whether a fast reply should think a little first. */
-export function personalMoment(text: string): boolean {
+function personalMoment(text: string): boolean {
   return MOMENT.test(text) || PRAISE_OTHER.test(text);
 }
 
@@ -158,7 +158,7 @@ function weightedLength(text: string): number {
   return text.length + cjk;
 }
 
-export type MessageScore = {
+type MessageScore = {
   score: number;
   signals: string[];
   /** Points from her lane's topics alone. */
@@ -166,7 +166,7 @@ export type MessageScore = {
 };
 
 /** The message's own work score and what made it. */
-export function scoreMessage(text: string, opts: { isTask?: boolean } = {}): MessageScore {
+function scoreMessage(text: string, opts: { isTask?: boolean } = {}): MessageScore {
   const signals: string[] = [];
   let score = 0;
   const add = (points: number, name: string) => {

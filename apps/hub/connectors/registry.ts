@@ -74,7 +74,6 @@ export function createRegistry(adapters: readonly ConnectorAdapter[]) {
     },
   };
 }
-export type Registry = ReturnType<typeof createRegistry>;
 
 /** NEF_CONNECTOR_<ID>_<KEY>, upper-cased. */
 export function secretEnvName(connectorId: string, key: string): string {

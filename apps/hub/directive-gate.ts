@@ -76,7 +76,7 @@ export function stripControlTags(text: string, final = true): string {
  * "```"). Models sometimes copy a fenced example and close the fence after
  * the summon line; those trailing lines must not hide the directive.
  */
-export function isFenceOrBlank(line: string): boolean {
+function isFenceOrBlank(line: string): boolean {
   return /^\s*(?:`{1,3}[\w-]*)?\s*$/.test(line) || EMOTION_ONLY.test(line);
 }
 

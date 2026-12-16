@@ -15,7 +15,7 @@ import type { Release } from "./turn-lock.ts";
 
 /** 16 kHz mono 16-bit PCM: 32 000 bytes a second. */
 const BYTES_PER_SECOND = 16_000 * 2;
-export const MIN_SPEECH_SECONDS = 0.1;
+const MIN_SPEECH_SECONDS = 0.1;
 export const MAX_SPEECH_SECONDS = 60;
 /** The longest clip the voice server takes, plus room for the WAV header. */
 export const LISTEN_BODY_LIMIT = BYTES_PER_SECOND * MAX_SPEECH_SECONDS + 1024;
@@ -24,12 +24,12 @@ const TRANSCRIBE_TIMEOUT_MS = 45_000;
 
 /** Why the owner's words couldn't be heard, for the UI to explain. */
 /** off: the owner turned listening off ("I'll mostly type"); the voice server runs without it. */
-export type UnheardReason = "loading" | "down" | "off" | "bad-audio" | "failed";
+type UnheardReason = "loading" | "down" | "off" | "bad-audio" | "failed";
 
-export type Transcript = { text: string; lang: "en" | "ja" | null; ms: number };
+type Transcript = { text: string; lang: "en" | "ja" | null; ms: number };
 
 /** What the transcriber is told about the conversation it is hearing. */
-export type HearingHints = {
+type HearingHints = {
   /** The thread's language: breaks the tie when the model hears neither English nor Japanese. */
   prefer?: "en" | "ja";
   /** Names to listen for (hotwords), so "Ellie" isn't written "Ali". */
@@ -41,7 +41,7 @@ export type HearingHints = {
  * with no kana, Hangul, Cyrillic, Arabic, Thai, Devanagari… The app speaks
  * only English and Japanese, so this is a mishearing ("有 Amy，有 Rick。").
  */
-export function foreignScript(text: string): boolean {
+function foreignScript(text: string): boolean {
   if (/[\u3040-\u30ff]/.test(text)) return false;
   return /[\u4e00-\u9fff\uac00-\ud7af\u1100-\u11ff\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f]/.test(text);
 }
@@ -60,12 +60,12 @@ function fit(heard: Transcript): number {
  * Pick between the free transcript and one kept to the thread's language,
  * when the free one came back in neither English nor Japanese.
  */
-export function betterTranscript(free: Transcript, kept: Transcript): Transcript {
+function betterTranscript(free: Transcript, kept: Transcript): Transcript {
   if (!kept.text) return free;
   return fit(kept) >= fit(free) ? kept : free;
 }
 
-export class TranscribeError extends Error {
+class TranscribeError extends Error {
   constructor(
     readonly status: number,
     readonly reason: UnheardReason,

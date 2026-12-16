@@ -14,7 +14,7 @@ import { answerToProposal } from "./memory-intent.ts";
 
 /** Replies to one owner message, at most (asking everyone lifts it to the whole table). */
 export const MAX_REPLIES = 3;
-export const MAX_EVERYONE = AGENT_IDS.length;
+const MAX_EVERYONE = AGENT_IDS.length;
 /**
  * Spend across every roundtable over a rolling day (estimated USD, from the
  * usage log; a reply with no estimate counts at `UNPRICED_REPLY_USD`). Past

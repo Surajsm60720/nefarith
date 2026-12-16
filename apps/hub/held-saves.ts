@@ -11,9 +11,9 @@ import { answerToProposal } from "./memory-intent.ts";
  */
 
 /** How long a held save waits for the owner's answer. */
-export const HELD_KEEP_MS = 30 * 60_000;
+const HELD_KEEP_MS = 30 * 60_000;
 
-export type HeldSave = {
+type HeldSave = {
   id: string;
   threadId: string;
   /** Her reply that offered it: only the owner's next message answers it. */
@@ -69,4 +69,3 @@ export function createHeldSaves(now: () => number = Date.now) {
     },
   };
 }
-export type HeldSaves = ReturnType<typeof createHeldSaves>;

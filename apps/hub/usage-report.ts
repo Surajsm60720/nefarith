@@ -8,12 +8,12 @@ import { dateFormat, localTimeZone } from "./intl-cache.ts";
  * are grouped in the viewer's time zone.
  */
 
-export type UsageRange = { from: string; to: string; timeZone: string };
+type UsageRange = { from: string; to: string; timeZone: string };
 
 /** What a reply was for: a companion's reply, an English gloss, or a reminder said in her words. */
 export type Purpose = "reply" | "gloss" | "reminder";
 
-export type TokenTotals = { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
+type TokenTotals = { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
 
 export type Bucket = {
   key: string;
@@ -75,7 +75,7 @@ export function speechEngine(event: Pick<Event, "model" | "provider">): string {
   return model || event.provider || "unknown";
 }
 
-export function purposeOf(event: Pick<Event, "kind" | "meta">): Purpose | null {
+function purposeOf(event: Pick<Event, "kind" | "meta">): Purpose | null {
   if (event.kind !== "llm" && event.kind !== "error") return null;
   const meta = parseMeta(event.meta);
   if (meta.gloss === true || meta.purpose === "gloss") return "gloss";
@@ -379,8 +379,6 @@ export function usageReport(
     byPurpose: [...byPurpose.values()].sort(byCost),
   };
 }
-
-export type UsageReport = ReturnType<typeof usageReport>;
 
 const CSV_COLUMNS = [
   "time_utc",

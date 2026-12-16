@@ -17,7 +17,7 @@ import { dateFormat, localTimeZone } from "./intl-cache.ts";
  * the owner's time zone (the Mac's, like run-turn.ts and clock.ts).
  */
 
-export const REMINDER_STATUSES = ["pending", "fired", "done", "cancelled"] as const;
+const REMINDER_STATUSES = ["pending", "fired", "done", "cancelled"] as const;
 export type ReminderStatus = (typeof REMINDER_STATUSES)[number];
 
 export type Reminder = {
@@ -49,9 +49,9 @@ export type Reminder = {
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 /** Fired later than this after its time counts as late. */
-export const LATE_MS = 2 * MINUTE_MS;
+const LATE_MS = 2 * MINUTE_MS;
 /** How far ahead a reminder may be set. */
-export const MAX_AHEAD_MS = 365 * DAY_MS;
+const MAX_AHEAD_MS = 365 * DAY_MS;
 /** How long a cancelled reminder can be brought back. */
 export const REMINDER_UNDO_MS = 10 * MINUTE_MS;
 /** How often due reminders are checked: fine enough that "in 15 seconds" lands on time. */
@@ -247,8 +247,6 @@ export function createReminderStore(db: DatabaseSync) {
   };
 }
 
-export type ReminderStore = ReturnType<typeof createReminderStore>;
-
 // ---- Time: owner-local wall clock <-> UTC ----
 
 /** The owner's time zone: the Mac's, as everywhere else in the hub. */
@@ -283,7 +281,7 @@ function zoneOffsetMs(ms: number, timeZone: string): number {
 /** Seconds, if given, are dropped: reminders go off on the minute. */
 const LOCAL_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
 
-export type LocalTimeResult = { ok: true; ms: number } | { ok: false; code: "invalid" | "ambiguous" | "nonexistent" };
+type LocalTimeResult = { ok: true; ms: number } | { ok: false; code: "invalid" | "ambiguous" | "nonexistent" };
 
 /**
  * "2026-12-03T18:00" on the owner's wall clock, as a UTC instant. A time the
@@ -574,8 +572,8 @@ export function mentionsReminders(text: string): boolean {
 
 // ---- Tools ----
 
-export const REMINDER_TOOL_NAMES = ["set_reminder", "cancel_reminder"] as const;
-export type ReminderToolName = (typeof REMINDER_TOOL_NAMES)[number];
+const REMINDER_TOOL_NAMES = ["set_reminder", "cancel_reminder"] as const;
+type ReminderToolName = (typeof REMINDER_TOOL_NAMES)[number];
 
 /** Sent after MEMORY_TOOLS on every reply, in this fixed order: part of the cached prefix. */
 export const REMINDER_TOOLS: readonly ToolDefinition[] = Object.freeze([
@@ -612,7 +610,7 @@ const NOTICE =
 /** Most reminders one reply may set. */
 const SET_CAP = 5;
 
-export function isReminderTool(name: string): name is ReminderToolName {
+function isReminderTool(name: string): name is ReminderToolName {
   return (REMINDER_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -824,7 +822,7 @@ export type ComposeReminder = (args: {
 }) => Promise<string | null>;
 
 /** A line written ahead of firing, used only if the reminder still fires as planned (same speaker, same lateness). */
-export type ComposedLine = { line: string; agentId: string; late: boolean };
+type ComposedLine = { line: string; agentId: string; late: boolean };
 
 /**
  * Who will say a due reminder and whether it's late, as fireDueReminders
@@ -990,5 +988,3 @@ export function reminderView(reminder: Reminder, nowMs: number, timeZone = owner
     messageId: reminder.set_message_id ?? null,
   };
 }
-
-export type ReminderView = ReturnType<typeof reminderView>;

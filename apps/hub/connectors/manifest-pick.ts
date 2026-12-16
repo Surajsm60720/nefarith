@@ -15,10 +15,10 @@ export type PickSpec = { rows?: string; fields: [string, string][]; max: number;
 /** About the most a picked answer may come to; past it the read fails plainly. */
 export const PICK_BUDGET = 64 * 1024;
 /** How many lists inside lists a picked value may be. */
-export const PICK_DEPTH = 4;
+const PICK_DEPTH = 4;
 
 /** A picked answer too big or too deep to hand on, in plain words. */
-export class PickTooLarge extends Error {
+class PickTooLarge extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PickTooLarge";
@@ -34,7 +34,7 @@ function spend(budget: Budget, size: number): void {
 }
 
 /** One step: a key (or an array index), then [*] to take every item. */
-export type PickSegment = { key: string; all: boolean };
+type PickSegment = { key: string; all: boolean };
 
 const SEGMENT = /^([A-Za-z0-9_$@-]*)(\[\*\])?$/;
 

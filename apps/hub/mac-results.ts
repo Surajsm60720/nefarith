@@ -14,7 +14,7 @@ import type { MacAction } from "./app-actions.ts";
  * Only a client that says it reports (`x-nef-results: 1`, the Mac app) is waited for.
  */
 
-export const MAC_RESULT_STATUSES = [
+const MAC_RESULT_STATUSES = [
   "done",
   /** Some of an arrange worked, some didn't (`detail` says which). */
   "partial",
@@ -33,7 +33,6 @@ export const MAC_RESULT_STATUSES = [
   "unsupported",
   "failed",
 ] as const;
-export type MacResultStatus = (typeof MAC_RESULT_STATUSES)[number];
 
 export const macResultBody = z
   .object({
@@ -48,13 +47,13 @@ export type MacResult = z.infer<typeof macResultBody>;
 export type MacOutcome = { action: MacAction; result: MacResult | null };
 
 /** Long enough for an app to launch and a window to appear (the Mac waits up to 5 s for one), short enough to talk. */
-export const MAC_RESULT_TIMEOUT_MS = 8_000;
+const MAC_RESULT_TIMEOUT_MS = 8_000;
 
 /**
  * The Mac carries out actions one at a time, and an app's launch can take seconds: an arrange queued
  * behind three opens may start ~15 s after it was sent. Each open queued ahead adds this much.
  */
-export const MAC_RESULT_PER_OPEN_MS = 5_000;
+const MAC_RESULT_PER_OPEN_MS = 5_000;
 
 export function createMacResults(defaultTimeoutMs = MAC_RESULT_TIMEOUT_MS, perOpenMs = Math.round((defaultTimeoutMs * MAC_RESULT_PER_OPEN_MS) / MAC_RESULT_TIMEOUT_MS)) {
   const waiting = new Map<string, (result: MacResult | null) => void>();

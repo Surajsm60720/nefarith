@@ -18,7 +18,7 @@ export type Note = {
   updated_at: string;
 };
 
-export type NoteChange = { change: "added" | "edited" | "deleted"; id: number };
+type NoteChange = { change: "added" | "edited" | "deleted"; id: number };
 
 /** Longest note, in characters. */
 export const NOTE_MAX = 4000;
@@ -144,5 +144,3 @@ export function createNoteStore(db: DatabaseSync) {
     },
   };
 }
-
-export type NoteStore = ReturnType<typeof createNoteStore>;

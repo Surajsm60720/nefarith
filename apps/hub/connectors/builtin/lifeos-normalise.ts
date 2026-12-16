@@ -98,7 +98,7 @@ export function durationSecondsOf(raw: unknown, numberUnit: "seconds" | "minutes
 }
 
 /** Day names or numbers → LifeOS weekday numbers (1 = Sunday … 7 = Saturday), sorted, no repeats; null when one isn't a day. */
-export function daysOf(raw: unknown): number[] | null {
+function daysOf(raw: unknown): number[] | null {
   const items = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\s,/&]+|\band\b/).filter(Boolean) : [raw];
   const out = new Set<number>();
   for (const item of items) {
@@ -190,7 +190,7 @@ export function recurrenceOfInput(raw: unknown): unknown {
   return out;
 }
 
-export type ReminderShape = {
+type ReminderShape = {
   triggerKind: "fixedTime" | "relativeToStart" | "ifNotCompletedBy" | "fixedDateTime" | "relativeToEnd";
   /** A clock time ("21:00") for fixedTime, ifNotCompletedBy and relativeToEnd; a time on their clock for fixedDateTime. */
   at?: string;

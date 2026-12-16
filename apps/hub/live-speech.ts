@@ -15,7 +15,7 @@ export type RenderClip = (
 ) => Promise<StreamResult>;
 
 /** A clip of a reply: audio grows while it renders; readers follow along. */
-export class LiveClip {
+class LiveClip {
   readonly chunks: Buffer[] = [];
   format: StreamStart | null = null;
   done = false;

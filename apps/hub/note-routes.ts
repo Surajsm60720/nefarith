@@ -24,7 +24,7 @@ const noteQuery = z.object({
 const zodError = (error: z.ZodError) => error.issues.map((issue) => issue.message).join("; ");
 
 /** What the page gets: the row, in the page's own names. */
-export function noteView(note: Note) {
+function noteView(note: Note) {
   return {
     id: note.id,
     text: note.text,

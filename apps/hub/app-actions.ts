@@ -34,7 +34,7 @@ export const APP_VIEWS = [
   "logs",
   "chats",
 ] as const;
-export type AppView = (typeof APP_VIEWS)[number];
+type AppView = (typeof APP_VIEWS)[number];
 
 /** Views that are tabs of the page's one side drawer: opening a second one in a turn would hide the first. */
 export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "notes", "reminders", "logs"]);
@@ -67,7 +67,7 @@ export function clientKind(header: unknown): ClientKind {
 /** What can be done to an app's window (control_window, mac-commands.ts). */
 export const WINDOW_OPS = ["focus", "close", "quit", "force_quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"] as const;
 export type WindowOp = (typeof WINDOW_OPS)[number];
-export const WINDOW_ARRANGEMENTS = ["left", "right", "center"] as const;
+const WINDOW_ARRANGEMENTS = ["left", "right", "center"] as const;
 export type WindowArrangement = (typeof WINDOW_ARRANGEMENTS)[number];
 
 /**
@@ -83,7 +83,7 @@ export function defaultLayout(count: number): ArrangeLayout {
 }
 
 /** "side by side", "Discord on the left half and the others stacked on the right": for her context line. */
-export function layoutWords(layout: ArrangeLayout, apps: string[]): string {
+function layoutWords(layout: ArrangeLayout, apps: string[]): string {
   const [first, ...rest] = apps;
   const others = rest.length ? listWords(rest) : "the others";
   switch (layout) {
@@ -96,7 +96,7 @@ export function layoutWords(layout: ArrangeLayout, apps: string[]): string {
 }
 
 /** "A, B and C". */
-export function listWords(items: string[]): string {
+function listWords(items: string[]): string {
   return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
@@ -128,11 +128,11 @@ export type MacAction = (
 
 /** The `action` event a turn sends when a screen or an app should open, or a window change. */
 /** Text for the clipboard: a connector draft (connectors/tools.ts) or her copy_to_clipboard (clipboard-tool.ts). The Mac app copies it, or the page does in a browser. Not a Mac command. */
-export type ClipboardActionEvent = { type: "clipboard"; text: string };
+type ClipboardActionEvent = { type: "clipboard"; text: string };
 
 export type AppActionEvent = { type: "open"; view: AppView } | MacAction | ClipboardActionEvent;
 
-export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "fill_fields", "control_system"] as const;
+const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "fill_fields", "control_system"] as const;
 /**
  * The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off.
  * fill_fields runs through its own box (form-fill.ts), with its own rule for a turn that saw a picture.
@@ -224,7 +224,7 @@ export function asksArrange(ownerText: string): boolean {
 }
 
 /** The owner's words are about what's on screen ("arrange my windows", "tile everything on my screen"). */
-export const SCREEN_MEANT = /\b(?:windows|apps|screen|desktop)\b/i;
+const SCREEN_MEANT = /\b(?:windows|apps|screen|desktop)\b/i;
 
 /**
  * A short answer ("the latter", "yes please") to her offer of layouts ("Side by side, or one on the left
@@ -344,7 +344,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
   SYSTEM_TOOL,
 ] satisfies ToolDefinition[]);
 
-export function isAppTool(name: string): boolean {
+function isAppTool(name: string): boolean {
   return (APP_TOOL_NAMES as readonly string[]).includes(name);
 }
 
@@ -368,7 +368,7 @@ export function asksToOpen(ownerText: string): boolean {
  */
 const OFFER = /\b(?:open|bring (?:it |that )?up|pull (?:it |that )?up|show you)\b|開|見せ/i;
 
-export function answersOpenOffer(ownerText: string, previousReply: string | undefined): boolean {
+function answersOpenOffer(ownerText: string, previousReply: string | undefined): boolean {
   if (!previousReply || !/[?？]\s*$/.test(previousReply.trim()) || !OFFER.test(previousReply)) return false;
   // A short pick or yes, not a new topic.
   return ownerText.trim().split(/\s+/).length <= 8;
@@ -779,5 +779,3 @@ export function createAppToolbox(args: {
     calls: () => calls,
   };
 }
-
-export type AppToolbox = ReturnType<typeof createAppToolbox>;

@@ -1,9 +1,9 @@
 import type { Emotion } from "./sentences.ts";
 import { dateFormat } from "./intl-cache.ts";
 
-export type DaySlot = "morning" | "afternoon" | "evening" | "night";
+type DaySlot = "morning" | "afternoon" | "evening" | "night";
 
-export type PresenceCue = {
+type PresenceCue = {
   slot: DaySlot;
   emotion: Emotion;
   line: string;
@@ -46,7 +46,7 @@ function localTime(now: Date, timeZone: string): string {
   }).format(now);
 }
 
-export function hourInTimeZone(now: Date, timeZone: string): number {
+function hourInTimeZone(now: Date, timeZone: string): number {
   const hour = dateFormat("en-US", {
     timeZone,
     hour: "numeric",
@@ -138,23 +138,4 @@ export function withTimeNotes<
     lastDay = day;
     return { ...message, content: `${message.content}\n\n[context] ${note}` };
   });
-}
-
-export function withClockNote<T extends { role: "user" | "assistant"; content: string }>(
-  messages: T[],
-  note: string,
-): T[] {
-  const copy = messages.map((message) => ({ ...message }));
-  if (!note) return copy;
-  for (let i = copy.length - 1; i >= 0; i -= 1) {
-    const message = copy[i];
-    if (message?.role === "user") {
-      copy[i] = {
-        ...message,
-        content: `${message.content}\n\n[context] ${note}`,
-      };
-      break;
-    }
-  }
-  return copy;
 }

@@ -19,7 +19,7 @@ export type SpeechSegment = {
 export type SpeechDelivery = { tempo: number; gain: number; pitch: number };
 
 /** Which mood table the voice uses: `NEF_MOOD_DELIVERY=classic` brings back the first one. */
-export type DeliveryTableName = "classic" | "tuned";
+type DeliveryTableName = "classic" | "tuned";
 
 /**
  * Per-companion limits on a mood's pitch change, by direction. The cast sits on
@@ -27,9 +27,9 @@ export type DeliveryTableName = "classic" | "tuned";
  * shifting a voice toward her neighbour makes her sound like the neighbour
  * (voice lab: Nef at +1.5 st reads as Yuri; Amethyst at -1 st as Nef).
  */
-export type DeliveryTweak = { pitchUpScale?: number; pitchDownScale?: number };
+type DeliveryTweak = { pitchUpScale?: number; pitchDownScale?: number };
 
-export type DeliveryTable = {
+type DeliveryTable = {
   moods: Record<Mood, SpeechDelivery>;
   agents?: Partial<Record<AgentId, DeliveryTweak>>;
 };
@@ -86,7 +86,7 @@ export function deliveryTableName(env: Record<string, string | undefined> = proc
 }
 
 /** Louder than her normal voice only when clearly angry or laughing, never at a flicker of either. */
-export const LOUD_FROM = 0.6;
+const LOUD_FROM = 0.6;
 function louderAllowed(mood: ReplyMood): boolean {
   return (mood.mood === "angry" || mood.mood === "laughing") && clampIntensity(mood.intensity) >= LOUD_FROM;
 }
@@ -127,7 +127,7 @@ export function designFor(agent: AgentRecord): VoiceDesignRef {
   return { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz, ja: agent.design.ja };
 }
 
-export function instructFor(agent: AgentRecord, locale: VoiceLocale, emotion: Emotion): string {
+function instructFor(agent: AgentRecord, locale: VoiceLocale, emotion: Emotion): string {
   const mood = emotion === "default" ? "" : ` ${agent.design.moods[emotion]}`;
   const language = locale === "jp" ? " Speaking natural Japanese." : "";
   return `${agent.design.base}${mood}${language}`;

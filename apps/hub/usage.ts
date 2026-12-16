@@ -156,7 +156,7 @@ export function formatUsageLine(event: UsageEventInput): string {
   return bits.join(" ");
 }
 
-export function printUsage(event: UsageEventInput): void {
+function printUsage(event: UsageEventInput): void {
   console.log(formatUsageLine(event));
 }
 

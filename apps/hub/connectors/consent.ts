@@ -583,7 +583,7 @@ export function asksForChange(ownerText: string, previousReply?: string, kind?: 
  * yes stay exactly as strict.
  */
 /** How many of the owner's messages before the latest one a request may stand across. */
-export const STANDING_MESSAGES = 6;
+const STANDING_MESSAGES = 6;
 /** How long a request stands, from when they made it to their latest message. */
 export const STANDING_MS = 15 * 60_000;
 
@@ -1068,7 +1068,7 @@ export type GoAhead = {
  * there's none. The gateway still checks `left` against the event's words and the change against their words
  * (`goAheadClear`, `goAheadDetailsWhy`, `namesTarget`, `quickWhy`).
  */
-export function goAheadFrom(lines: readonly { text: string; replyBefore?: string }[]): GoAhead | null {
+function goAheadFrom(lines: readonly { text: string; replyBefore?: string }[]): GoAhead | null {
   const about = lines.map((line) => line.text);
   let at = -1;
   let offer: string[] = [];
@@ -1584,7 +1584,7 @@ const TITLE_FILLER = new Set(["at", "on", "in", "of", "to", "for", "a", "an", "a
  * The words that tell one change's event from another: digits ("4.0", "4:30") and words of two letters or more,
  * without generic ones ("today", "event", "add"). "Add “4.0 live stream at 4:30 p.m. today”" → 4.0, live, stream, 4:30.
  */
-export function titleWords(text: string): Set<string> {
+function titleWords(text: string): Set<string> {
   const found = text
     .toLowerCase()
     .normalize("NFKC")

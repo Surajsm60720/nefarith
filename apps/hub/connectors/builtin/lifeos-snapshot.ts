@@ -7,7 +7,7 @@ import { LifeosRefused } from "./lifeos-folder.ts";
  * from the contract's lists.
  */
 
-export const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 1;
 /** A snapshot older than this is still used, marked `stale`. */
 export const STALE_MS = 7 * 86_400_000;
 
@@ -42,8 +42,8 @@ export const CONTRACT_ENUMS: Readonly<Enums> = Object.freeze({
 export const EVENT_TYPE_GAMES = ["Genshin Impact", "Honkai Star Rail", "Wuthering Waves"] as const;
 
 export type Place = { name: string; latitude?: number; longitude?: number };
-export type Expenses = { lines: { title: string; amount: string }[]; balances: { person: string; amount: string }[] };
-export type Recurrence = { frequency: string; interval: number; daysOfWeek?: number[]; end?: string; occurrenceCount?: number };
+type Expenses = { lines: { title: string; amount: string }[]; balances: { person: string; amount: string }[] };
+type Recurrence = { frequency: string; interval: number; daysOfWeek?: number[]; end?: string; occurrenceCount?: number };
 
 export type LifeEvent = {
   id: string;
@@ -62,7 +62,7 @@ export type LifeEvent = {
   expenses: Expenses | null;
   recurrence: Recurrence | null;
 };
-export type Ongoing = { id: string; title: string; game: string | null; eventType: string | null; startMs: number; endMs: number; daysLeft: number | null };
+type Ongoing = { id: string; title: string; game: string | null; eventType: string | null; startMs: number; endMs: number; daysLeft: number | null };
 export type Pity = {
   id: string;
   game: string;

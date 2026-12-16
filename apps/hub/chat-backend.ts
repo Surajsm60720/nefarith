@@ -119,5 +119,3 @@ export function createSwitchableChat(cfg: Config, choice: ChatChoice, env: NodeJ
     },
   };
 }
-
-export type SwitchableChat = ReturnType<typeof createSwitchableChat>;

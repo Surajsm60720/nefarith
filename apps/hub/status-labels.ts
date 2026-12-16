@@ -14,7 +14,7 @@ import type { ConnectorTier } from "./connectors/types.ts";
 
 export type StatusLabel = { label: string; labelJa: string };
 
-export type StatusEvent = {
+type StatusEvent = {
   agentId: string;
   threadId: string;
   step: number;
@@ -95,7 +95,7 @@ export const CONNECTOR_LABELS: Record<string, { read: StatusLabel; change?: Stat
 };
 
 /** What the hub knows of a connector: its name and the action's tier (gateway `about`). */
-export type ConnectorAbout = (id: string, action?: string) => { name: string; tier?: ConnectorTier } | null;
+type ConnectorAbout = (id: string, action?: string) => { name: string; tier?: ConnectorTier } | null;
 
 /** The words for one tool call. `about` names a connector the table doesn't know (one added from a file or an MCP server). */
 export function labelForTool(name: string, input: unknown, about?: ConnectorAbout): StatusLabel {

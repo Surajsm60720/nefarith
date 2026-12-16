@@ -45,7 +45,7 @@ type MemoryNote = { id: number; content: string };
 export type { Arrival, InputSource, TurnEmit } from "./speaker-turn.ts";
 export { forClient } from "./speaker-turn.ts";
 
-export type TurnInput = {
+type TurnInput = {
   thread: Thread;
   /** What the owner said, typed or transcribed. Already trimmed and validated. */
   content: string;
@@ -77,12 +77,12 @@ export type TurnInput = {
 };
 
 /** Her "Want me to turn the camera on?" waits this long for the owner's yes (and only for their next message). */
-export const CAMERA_OFFER_MS = 2 * 60_000;
+const CAMERA_OFFER_MS = 2 * 60_000;
 /** A hands-free yes (no key pressed, no wake phrase: it could be the TV) counts only this soon after she asked. */
-export const CAMERA_OFFER_HANDSFREE_MS = 15_000;
+const CAMERA_OFFER_HANDSFREE_MS = 15_000;
 
 /** How long "it" keeps meaning the app the last app command was about. */
-export const RECENT_APP_MS = 10 * 60_000;
+const RECENT_APP_MS = 10 * 60_000;
 /**
  * Per chat, kept in memory only: what the last app or window action was about ("maximise it" next
  * means that one; after "minimise my window", whatever app was in front then), and the app or window

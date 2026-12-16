@@ -18,7 +18,7 @@ import type { ChangeKind } from "./types.ts";
 /** The most times she asks about one change. The next yes or standing request runs it. */
 export const MAX_ASKS = 3;
 /** How long a held change is kept after she last asked about it (as long as a request stands). */
-export const HELD_MS = 15 * 60_000;
+const HELD_MS = 15 * 60_000;
 
 export type HeldChange = {
   threadId: string;
@@ -188,4 +188,3 @@ export function createHeldChanges(now: () => number) {
     },
   };
 }
-export type HeldChanges = ReturnType<typeof createHeldChanges>;
