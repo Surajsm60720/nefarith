@@ -29,6 +29,8 @@ type TalkState = {
   /** Sent, waiting for the words to come back. */
   transcribing: boolean;
   notice: TalkNotice | null;
+  /** The hub's own words for the notice, when it gave any. */
+  noticeMessage?: string;
   conversation: boolean;
   /** Conversation mode is holding the mic open (its light is on). */
   micHeld: boolean;
@@ -602,7 +604,7 @@ export class TalkController {
       this.set({ notice: null });
     } else {
       this.setConversation(false);
-      this.set({ notice: result.reason });
+      this.set({ notice: result.reason, noticeMessage: result.message });
     }
   }
 }

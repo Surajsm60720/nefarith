@@ -215,6 +215,28 @@ describe("pausing and stopping", () => {
     assert.equal(state().notice, null);
   });
 
+  it("a turn limit (429) ends conversation mode with the hub's words, and doesn't try again", async () => {
+    let sends = 0;
+    const message = "Too many messages in a short time. Wait a moment and try again.";
+    const { controller, mics, state, advance } = setup({
+      submit: async () => {
+        sends += 1;
+        return { reason: "limit", message };
+      },
+    });
+    controller.tap();
+    await tick();
+    speak(mics[0]!);
+    await tick();
+    await advance(60_000);
+    assert.equal(sends, 1);
+    assert.equal(state().phase, "idle");
+    assert.equal(state().conversation, false);
+    assert.equal(state().notice, "limit");
+    assert.equal(state().noticeMessage, message);
+    assert.equal(mics.length, 1);
+  });
+
   it("tapping the mic while a Space clip is transcribed cancels it", async () => {
     let signal: AbortSignal | null = null;
     const { controller, mics, state } = setup({

@@ -18,12 +18,14 @@ export type TalkNotice =
   | "gone"
   | "bad-audio"
   | "failed"
+  /** The hub's turn limits said no (HTTP 429): its own message is shown. */
+  | "limit"
   | "silence"
   | "too-short"
   | "quiet";
 
 /** Why the hub couldn't take a recording. */
-export type SubmitFailure = "loading" | "down" | "off" | "offline" | "busy" | "gone" | "bad-audio" | "failed";
+export type SubmitFailure = "loading" | "down" | "off" | "offline" | "busy" | "gone" | "bad-audio" | "failed" | "limit";
 
 /** What the hub made of a recording. */
 export type SubmitResult =
@@ -34,6 +36,17 @@ export type SubmitResult =
   /** The owner called it off before the words came back. */
   | "cancelled"
   | { reason: SubmitFailure; message?: string };
+
+/** Why the hub turned a recording away, from its status and reason. */
+export function failureFor(status: number, reason: string | undefined): SubmitFailure {
+  // The hub's turn limits, whatever reason it gives: its message is shown, and nothing retries.
+  if (status === 429) return "limit";
+  if (status === 409) return "busy";
+  if (status === 404) return "gone";
+  if (status === 400 || status === 413 || status === 415) return "bad-audio";
+  if (reason === "loading" || reason === "down" || reason === "off") return reason;
+  return "failed";
+}
 
 const ERRORS = new Set<TalkNotice>([
   "denied",
@@ -48,6 +61,7 @@ const ERRORS = new Set<TalkNotice>([
   "gone",
   "bad-audio",
   "failed",
+  "limit",
 ]);
 
 export function isTalkError(notice: TalkNotice | null): boolean {
@@ -60,6 +74,8 @@ export type TalkView = {
   /** Sent, waiting for the words to come back. */
   transcribing: boolean;
   notice: TalkNotice | null;
+  /** The hub's own words for the notice, when it gave any (a "limit"). */
+  noticeMessage?: string;
   conversation: boolean;
   /** The owner is typing instead, so conversation mode isn't listening. */
   typing?: boolean;
@@ -78,14 +94,17 @@ export function talkLine(view: TalkView): string {
     return notice === "silence" ? "Didn't catch that. Go ahead." : "Listening. Pause when you're done, tap the mic to stop.";
   }
   if (phase === "sending" && view.transcribing) return "Catching what you said…";
-  if (notice) return noticeLine(notice, mode);
+  if (notice) return noticeLine(notice, mode, view.noticeMessage);
   if (view.conversation && view.typing) return "Listening paused while you type. Send it, clear the box, or tap the mic to talk again.";
   if (view.conversation && view.thinking) return `${speakerName} is thinking. Listening resumes when she's done.`;
   if (view.conversation && view.speaking) return `Listening resumes when ${speakerName} is done.`;
   return "";
 }
 
-function noticeLine(notice: TalkNotice, mode: TalkMode): string {
+/** A 429 with no message of its own. */
+export const LIMIT_LINE = "Too many messages just now. Try again in a minute.";
+
+function noticeLine(notice: TalkNotice, mode: TalkMode, message?: string): string {
   switch (notice) {
     case "denied":
       return "The mic is blocked. Allow it for this site in the browser, then tap the mic.";
@@ -111,6 +130,8 @@ function noticeLine(notice: TalkNotice, mode: TalkMode): string {
       return "That recording didn't work. Try again.";
     case "failed":
       return "Transcription failed. Try again.";
+    case "limit":
+      return message?.trim() || LIMIT_LINE;
     case "silence":
       return "Didn't catch that. Try again.";
     case "too-short":

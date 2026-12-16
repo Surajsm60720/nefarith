@@ -293,6 +293,20 @@ import Testing
         #expect(loop.after(.failed(.hubDown)) == .end(.notice(.hubDown)))
     }
 
+    @Test func aTurnLimitShowsTheHubsWordsAndEndsTheSession() {
+        let said = Data(#"{"error":"Too many messages in a short time. Wait a moment and try again.","reason":"limit"}"#.utf8)
+        let notice = TalkNotice.refusal(status: 429, body: said)
+        #expect(notice == .limited("Too many messages in a short time. Wait a moment and try again."))
+        #expect(notice.text == "Too many messages in a short time. Wait a moment and try again.")
+        // Matched on the status: a 429 that says "busy" isn't the 409 that gets one more try.
+        #expect(TalkNotice.refusal(status: 429, body: Data(#"{"reason":"busy"}"#.utf8)) == .limited(TalkNotice.limitLine))
+        #expect(TalkNotice.refusal(status: 429, body: Data()) == .limited(TalkNotice.limitLine))
+        #expect(TalkNotice.refusal(status: 409, body: Data()) == .busy)
+        var loop = ConversationLoop(handsFree: true)
+        loop.beginTurn()
+        #expect(loop.after(.failed(notice)) == .end(.notice(notice)))
+    }
+
     @Test func aWakePhraseTurnWaitsLikeAFollowUp() {
         var loop = ConversationLoop(handsFree: true, byWake: true)
         loop.beginTurn()

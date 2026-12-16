@@ -74,7 +74,7 @@ import {
   type TouchClipAudio,
   type TouchMediaHandle,
 } from "./touchVoice.ts";
-import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
+import { failureFor, isTalkError, talkLine, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
 import { glowFor } from "./presenceMark.ts";
@@ -139,15 +139,6 @@ async function api(path: string, options?: RequestInit) {
   }
   if (res.status === 204) return null;
   return res.json();
-}
-
-/** Why the hub turned a recording away, from its status and reason. */
-function failureFor(status: number, reason: string | undefined): SubmitFailure {
-  if (status === 409) return "busy";
-  if (status === 404) return "gone";
-  if (status === 400 || status === 413 || status === 415) return "bad-audio";
-  if (reason === "loading" || reason === "down" || reason === "off") return reason;
-  return "failed";
 }
 
 function readSentences(message: { sentences?: unknown }): PacedSentence[] {

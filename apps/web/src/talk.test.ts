@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { isTalkError, talkLine, type TalkView } from "./talk.ts";
+import { failureFor, isTalkError, LIMIT_LINE, talkLine, type TalkView } from "./talk.ts";
 
 const base: TalkView = {
   phase: "idle",
@@ -39,6 +39,19 @@ describe("talkLine", () => {
     assert.match(talkLine({ ...base, notice: "gone" }), /chat isn't there/);
     assert.ok(isTalkError("down"));
     assert.ok(!isTalkError("silence"));
+  });
+
+  it("shows the hub's own words when its turn limits say no (any 429)", () => {
+    // Matched on the status, whatever reason the hub gives.
+    assert.equal(failureFor(429, "limit"), "limit");
+    assert.equal(failureFor(429, "busy"), "limit");
+    assert.equal(failureFor(429, undefined), "limit");
+    assert.equal(failureFor(409, "busy"), "busy");
+    const message = "Too many messages in a short time. Wait a moment and try again.";
+    assert.equal(talkLine({ ...base, notice: "limit", noticeMessage: message }), message);
+    assert.equal(talkLine({ ...base, notice: "limit" }), LIMIT_LINE);
+    assert.equal(talkLine({ ...base, notice: "limit", noticeMessage: "  " }), LIMIT_LINE);
+    assert.ok(isTalkError("limit"));
   });
 
   it("says when the mic will reopen in conversation mode", () => {

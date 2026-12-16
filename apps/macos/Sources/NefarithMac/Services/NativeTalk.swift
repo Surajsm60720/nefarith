@@ -13,6 +13,30 @@ enum TalkNotice: Equatable, Sendable {
     case accessibilityDenied
     /// An app or window change didn't happen ("TextEdit didn't quit"): she may have said it did.
     case windowTrouble(String)
+    /// The hub's turn limits said no (HTTP 429), in its own words.
+    case limited(String)
+
+    /// A 429 whose body gave no message.
+    static let limitLine = "Too many messages just now. Try again in a minute."
+
+    /// What the pill says when the hub turns a recording away: by status, and for a 429 whatever
+    /// reason the hub gives, its own message.
+    static func refusal(status: Int, body: Data) -> TalkNotice {
+        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let reason = json?["reason"] as? String
+        if status == 429 {
+            let message = (json?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return .limited(message.isEmpty ? limitLine : message)
+        }
+        return switch (status, reason) {
+        case (409, _): .busy
+        case (503, "loading"?): .voicesStarting
+        case (503, "off"?): .listeningOff
+        case (503, _), (502, _), (504, _): .hubDown
+        case (400, "bad-audio"?): .unheard
+        default: .failed
+        }
+    }
 
     var text: String {
         switch self {
@@ -24,7 +48,7 @@ enum TalkNotice: Equatable, Sendable {
         case .listeningOff: "Talking is off in Settings › Voice"
         case .failed: "Something went wrong"
         case .accessibilityDenied: "Allow Accessibility to control windows"
-        case .windowTrouble(let text): text
+        case .windowTrouble(let text), .limited(let text): text
         }
     }
 
@@ -42,7 +66,7 @@ enum TalkNotice: Equatable, Sendable {
     var seconds: Double {
         switch self {
         case .micDenied, .accessibilityDenied: 8
-        case .windowTrouble: 6
+        case .windowTrouble, .limited: 6
         default: 3.5
         }
     }
@@ -1059,17 +1083,8 @@ final class NativeTalk {
         if status == 200, type.hasPrefix("text/event-stream") { return ListenResponse(bytes: bytes) }
         var body = Data()
         for try await byte in bytes { body.append(byte) }
-        let reason = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["reason"] as? String
-        log("listen \(status) \(reason ?? String(decoding: body.prefix(200), as: UTF8.self))")
-        let notice: TalkNotice = switch (status, reason) {
-        case (409, _): .busy
-        case (503, "loading"?): .voicesStarting
-        case (503, "off"?): .listeningOff
-        case (503, _), (502, _), (504, _): .hubDown
-        case (400, "bad-audio"?): .unheard
-        default: .failed
-        }
-        return ListenResponse(failure: notice)
+        log("listen \(status) \(String(decoding: body.prefix(200), as: UTF8.self))")
+        return ListenResponse(failure: TalkNotice.refusal(status: status, body: body))
     }
 
     /// `reason` "reply" when the owner is answering; none means they cut her off (Escape), which
