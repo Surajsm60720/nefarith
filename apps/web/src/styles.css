@@ -424,7 +424,9 @@ html[data-native="macos"] .topbar {
   grid-template-areas:
     "stage script"
     "dock script";
-  overflow: clip;
+  /* Sideways only: her canvas reaches up under the top bar (the house clips at the window). */
+  overflow-x: clip;
+  overflow-y: visible;
   transition: grid-template-columns 300ms var(--ease-out);
 }
 
@@ -438,7 +440,9 @@ html[data-native="macos"] .topbar {
   grid-area: stage;
   position: relative;
   min-height: 0;
-  overflow: clip;
+  /* Sideways only: her canvas bleeds under the top bar and the dock (Stage.tsx useBleed), never into the Script. */
+  overflow-x: clip;
+  overflow-y: visible;
   isolation: isolate;
 }
 
@@ -502,7 +506,8 @@ html[data-native="macos"] .topbar {
   min-height: 0;
   display: grid;
   place-items: center;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 
 .stage-canvas {
@@ -514,6 +519,12 @@ html[data-native="macos"] .topbar {
   opacity: 0;
   transform: translateY(8px);
   transition: opacity 600ms ease, transform 800ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* The canvas reaches the window's top and bottom edges, under the top bar and the dock (--bleed-*). */
+.stage .stage-canvas {
+  top: calc(-1 * var(--bleed-top, 0px));
+  bottom: calc(-1 * var(--bleed-bottom, 0px));
 }
 
 /* She steps into the light once her model is ready. */
@@ -1599,6 +1610,9 @@ html[data-native="macos"] .topbar {
 
 .dock {
   grid-area: dock;
+  /* Above her canvas, which reaches under it. */
+  position: relative;
+  z-index: 2;
   min-width: 0;
   width: 100%;
   max-width: 808px;

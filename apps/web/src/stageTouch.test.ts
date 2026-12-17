@@ -12,8 +12,9 @@ import {
   PAT_LEVELS,
   PatMeter,
   pointerGaze,
+  dragReach,
+  intoCanvas,
   reactionFor,
-  rubberBand,
   setDownReaction,
   springStep,
   TALLY_WINDOW,
@@ -289,11 +290,53 @@ describe("the drag spring", () => {
     expect(s.x).toBeLessThan(0.3);
   });
 
-  it("rubber-bands past its limit, never beyond it", () => {
-    expect(rubberBand(0.05, 0.5)).toBeCloseTo(0.0476, 3);
-    expect(rubberBand(5, 0.5)).toBeLessThan(0.5);
-    expect(rubberBand(-5, 0.5)).toBeGreaterThan(-0.5);
-    expect(rubberBand(1, 0)).toBe(0);
+  it("follows the pointer anywhere on the stage, with no smaller box: the grabbed point reaches every edge", () => {
+    // Picked up by her hand at x 0.2: dragged to the far left edge, that hand is at the edge.
+    expect(dragReach(-1, 0.2)).toBeCloseTo(-1.2, 6);
+    expect(dragReach(1, 0.2)).toBeCloseTo(0.8, 6);
+    // Up to the window's top (the canvas reaches under the top bar) and down to its bottom.
+    expect(dragReach(1, -0.1)).toBeCloseTo(1.1, 6);
+    expect(dragReach(-1, -0.1)).toBeCloseTo(-0.9, 6);
+    // Inside the stage, exactly with the pointer (the old limit held her to 0.5 across, 0.32 up).
+    expect(dragReach(0.9, 0)).toBeCloseTo(0.9, 6);
+    expect(dragReach(0.7, 0)).toBeCloseTo(0.7, 6);
+  });
+
+  it("stops at the stage's edge when the pointer leaves it", () => {
+    expect(dragReach(3, 0)).toBe(1);
+    expect(dragReach(-3, 0.5)).toBe(-1.5);
+  });
+});
+
+describe("intoCanvas: framed in the stage box, drawn on a canvas that reaches past it", () => {
+  const framed = () => {
+    const m = new Float32Array(16);
+    m[0] = 0.5;
+    m[5] = 0.8;
+    m[10] = 1;
+    m[12] = 0.1;
+    m[13] = -0.2;
+    m[15] = 1;
+    return m;
+  };
+  /** Pixels from the canvas's top where a model-space y lands. */
+  const pixelY = (m: Float32Array, y: number, height: number) => ((1 - (m[5]! * y + m[13]!)) / 2) * height;
+
+  it("puts her where she was in the stage box, under a 56 px top bar and over a 96 px dock", () => {
+    const stage = 668;
+    const canvas = stage + 56 + 96;
+    const before = framed();
+    const after = intoCanvas(framed(), canvas, 56, 96);
+    for (const y of [-1, 0, 0.5, 1.3]) {
+      expect(pixelY(after, y, canvas)).toBeCloseTo(pixelY(before, y, stage) + 56, 4);
+    }
+    // Sideways nothing changes.
+    expect(after[0]).toBe(before[0]);
+    expect(after[12]).toBe(before[12]);
+  });
+
+  it("no bleed: the same matrix", () => {
+    expect([...intoCanvas(framed(), 668, 0, 0)]).toEqual([...framed()]);
   });
 });
 

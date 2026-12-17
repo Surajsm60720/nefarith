@@ -129,6 +129,35 @@ function useFreeSpace(stage: RefObject<HTMLElement | null>, front: RefObject<HTM
   }, [stage, front, on]);
 }
 
+/**
+ * Her canvas reaches up under the top bar and down under the dock, to the window's edges: both are
+ * see-through, so a stage cut at their edges cut her fingers off at a line that isn't there. The
+ * stage's `--bleed-top` and `--bleed-bottom` say how far; Live2DStage still frames her in the stage
+ * box, and the top bar and the dock sit above her.
+ */
+function useBleed(stage: RefObject<HTMLElement | null>, on: boolean) {
+  useEffect(() => {
+    const el = stage.current;
+    const house = el?.closest<HTMLElement>(".house");
+    if (!on || !el || !house) return;
+    const sync = () => {
+      const box = el.getBoundingClientRect();
+      const outer = house.getBoundingClientRect();
+      el.style.setProperty("--bleed-top", `${Math.max(0, Math.round(box.top - outer.top))}px`);
+      el.style.setProperty("--bleed-bottom", `${Math.max(0, Math.round(outer.bottom - box.bottom))}px`);
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    observer.observe(house);
+    sync();
+    return () => {
+      observer.disconnect();
+      el.style.removeProperty("--bleed-top");
+      el.style.removeProperty("--bleed-bottom");
+    };
+  }, [stage, on]);
+}
+
 export function Stage({
   agent,
   cast,
@@ -170,6 +199,7 @@ export function Stage({
   const ownStage = useRef<HTMLElement | null>(null);
   const frontRef = useRef<HTMLDivElement>(null);
   useFreeSpace(ownStage, frontRef, modelOff);
+  useBleed(ownStage, figure === "2d" && !modelOff);
   const setStage = (el: HTMLElement | null) => {
     ownStage.current = el;
     if (stageRef) (stageRef as { current: HTMLElement | null }).current = el;

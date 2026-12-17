@@ -26,7 +26,8 @@ import {
   PatMeter,
   pointerGaze,
   reactionFor,
-  rubberBand,
+  dragReach,
+  intoCanvas,
   setDownReaction,
   springStep,
   TouchTally,
@@ -100,9 +101,6 @@ const RETRY_MAX_MS = 30_000;
 const FACE_SHARE = 0.24;
 const FACE_Y = 0.35;
 
-/** How far she can be dragged from her place, in clip space (the stage is 2 across), before it resists. */
-const DRAG_LIMIT_X = 0.5;
-const DRAG_LIMIT_Y = 0.32;
 /** How much a touch makes her step back (shrinks her a little, as if a step further away) and lean away. */
 const RECOIL_SCALE = 0.04;
 const RECOIL_LEAN = 0.12;
@@ -365,9 +363,15 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       input.rectDirty = true;
       if (haru) {
         const f = haru.rig.framing;
-        mvp = haru.face
-          ? faceMatrix(haru.face, width / height, FACE_SHARE * (f.faceScale ?? 1), FACE_Y + (f.faceY ?? 0))
-          : portraitMatrix(haru.bounds, width / height, f.top, f.span);
+        // Framed in her stage box; the canvas may reach past it under the top bar and the dock (Stage.tsx).
+        const style = getComputedStyle(mount);
+        const bleedTop = Math.max(0, parseFloat(style.getPropertyValue("--bleed-top")) || 0) * dpr;
+        const bleedBottom = Math.max(0, parseFloat(style.getPropertyValue("--bleed-bottom")) || 0) * dpr;
+        const aspect = width / Math.max(1, height - bleedTop - bleedBottom);
+        const framed = haru.face
+          ? faceMatrix(haru.face, aspect, FACE_SHARE * (f.faceScale ?? 1), FACE_Y + (f.faceY ?? 0))
+          : portraitMatrix(haru.bounds, aspect, f.top, f.span);
+        mvp = intoCanvas(framed, height, bleedTop, bleedBottom);
       }
       // A new size clears the canvas. Resize observers run after this frame's draw and before
       // the paint, so draw again now, or a side view opening shows a blank frame.
@@ -682,8 +686,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         press.lastMX = mx;
         press.lastMY = my;
         if (press.mode === "drag" && !still) {
-          springStep(offX, rubberBand(toClipX(input.x) - press.startNX, DRAG_LIMIT_X), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
-          springStep(offY, rubberBand(toClipY(input.y) - press.startNY, DRAG_LIMIT_Y), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
+          // Anywhere on the stage: the point she was picked up by follows the pointer to the canvas's edge.
+          springStep(offX, dragReach(toClipX(input.x), press.startNX), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
+          springStep(offY, dragReach(toClipY(input.y), press.startNY), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
         }
       }
 

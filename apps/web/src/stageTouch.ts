@@ -351,11 +351,31 @@ export function springStep(s: Spring1, target: number, dt: number, k: number, c:
   }
 }
 
-/** A drag past `limit` meets more and more resistance, never passing it. */
-export function rubberBand(distance: number, limit: number): number {
-  if (limit <= 0) return 0;
-  const sign = distance < 0 ? -1 : 1;
-  return sign * limit * (1 - Math.exp(-Math.abs(distance) / limit));
+/**
+ * Where a drag puts her, in clip space (the canvas is 2 across and 2 high): the point she was picked up
+ * by follows the pointer anywhere on the canvas, which covers the whole visible stage; past its edge it
+ * stops at the edge.
+ */
+export function dragReach(pointer: number, grabbed: number): number {
+  return Math.max(-1, Math.min(1, pointer)) - grabbed;
+}
+
+/**
+ * The canvas reaches past her stage box, under the top bar and the dock (`--bleed-top`, `--bleed-bottom`
+ * on the stage), so she's never cut at an edge that isn't there. She's still framed in the stage box:
+ * a matrix made for that box's clip space, mapped into the canvas's. Column-major; changes `matrix`.
+ */
+export function intoCanvas(matrix: Float32Array, canvasHeight: number, bleedTop: number, bleedBottom: number): Float32Array {
+  if (canvasHeight <= 0 || (bleedTop <= 0 && bleedBottom <= 0)) return matrix;
+  const top = Math.max(0, bleedTop);
+  const bottom = Math.max(0, bleedBottom);
+  const scale = Math.max(1e-6, canvasHeight - top - bottom) / canvasHeight;
+  const shift = (bottom - top) / canvasHeight;
+  // Row y of the matrix: y' = y·scale + shift·w.
+  for (let column = 0; column < 4; column += 1) {
+    matrix[column * 4 + 1] = matrix[column * 4 + 1]! * scale + shift * matrix[column * 4 + 3]!;
+  }
+  return matrix;
 }
 
 /** A press becomes a drag after this much travel, in CSS pixels. */
