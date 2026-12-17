@@ -18,9 +18,9 @@ final class Services {
         var isUp: Bool { self == .running || self == .attached }
     }
 
-    nonisolated static let hubURL = URL(string: "http://127.0.0.1:8787")!
-    nonisolated static let viteURL = URL(string: "http://127.0.0.1:5173")!
-    nonisolated static let voiceURL = URL(string: "http://127.0.0.1:8792")!
+    nonisolated static let hubURL = RenderSandbox.local("http://127.0.0.1:8787")
+    nonisolated static let viteURL = RenderSandbox.local("http://127.0.0.1:5173")
+    nonisolated static let voiceURL = RenderSandbox.local("http://127.0.0.1:8792")
 
     private(set) var hub: State = .stopped
     private(set) var voice: State = .stopped

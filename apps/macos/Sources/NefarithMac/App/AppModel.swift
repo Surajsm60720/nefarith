@@ -6,14 +6,14 @@ import Observation
 @MainActor
 @Observable
 final class AppModel {
-    let prefs = Preferences()
+    let prefs: Preferences
     let permissions = Permissions()
     let services = Services()
     let llm = LLMConfig()
     let machine = MachineCheck()
     let voices = VoiceInstaller()
     let profile = OwnerProfile()
-    let connectors = ConnectorsModel()
+    let connectors: ConnectorsModel
     /// Her 2D model on the stage: on, off, or hidden while the Mac is busy (StageModel.swift).
     let stageModel: StageModelControl
 
@@ -77,7 +77,10 @@ final class AppModel {
         speechRecognition ? [:] : ["NEF_STT": "0"]
     }
 
-    init() {
+    /// `prefs` and `connectors` are the app's own unless a screenshot render passes stand-ins.
+    init(prefs: Preferences = Preferences(), connectors: ConnectorsModel = ConnectorsModel()) {
+        self.prefs = prefs
+        self.connectors = connectors
         stageModel = StageModelControl(prefs: prefs)
         onStage = prefs.activeCompanion
         speechPermission = SpeechPermission.state

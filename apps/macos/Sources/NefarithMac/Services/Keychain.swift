@@ -2,12 +2,14 @@ import Foundation
 import Security
 
 /// API keys live in the login keychain, never in UserDefaults, logs or the web view.
-/// The hub gets them as environment variables when this app starts it. Connector tokens
+/// The hub gets them as environment variables when this app starts it. Under `RenderSandbox`
+/// (debug screenshots) it answers as if empty and changes nothing. Connector tokens
 /// use their own service (`ConnectorTokens.service`) and reach the hub over a write-only route.
 enum Keychain {
     static let keysService = "com.nefarith.mac.keys"
 
     static func read(_ account: String, service: String = keysService) -> String? {
+        guard !RenderSandbox.isOn else { return nil }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -23,6 +25,7 @@ enum Keychain {
 
     /// Whether an item is there, without reading its value (attributes only, no data).
     static func exists(_ account: String, service: String = keysService) -> Bool {
+        guard !RenderSandbox.isOn else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -36,6 +39,7 @@ enum Keychain {
 
     /// Every account name kept under `service` (attributes only, never the values).
     static func accounts(service: String) -> [String] {
+        guard !RenderSandbox.isOn else { return [] }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -49,6 +53,7 @@ enum Keychain {
 
     @discardableResult
     static func write(_ value: String, for account: String, service: String = keysService) -> Bool {
+        guard !RenderSandbox.isOn else { return false }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return delete(account, service: service) }
         let base: [String: Any] = [
@@ -68,6 +73,7 @@ enum Keychain {
 
     @discardableResult
     static func delete(_ account: String, service: String = keysService) -> Bool {
+        guard !RenderSandbox.isOn else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
