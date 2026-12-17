@@ -42,7 +42,7 @@ describe("swipe to close", () => {
     expect(parseCommand({ type: "swipe", target: "drawer" })).toBeNull();
   });
 
-  it("offers a swipe only for what's open: the drawer anywhere, the side Script under the pointer", () => {
+  it("offers a swipe only for what's open: the Library anywhere but Chats, Chats under the pointer", () => {
     const none = { railOpen: false, scriptOpen: false, narrow: false, pointerInScript: false, pointerOverScroller: false };
     expect(swipeState(none)).toEqual({ drawer: false, script: false, hscroll: false });
     expect(swipeState({ ...none, railOpen: true })).toEqual({ drawer: true, script: false, hscroll: false });
@@ -50,8 +50,9 @@ describe("swipe to close", () => {
     expect(swipeState({ ...none, scriptOpen: true, pointerInScript: true })).toEqual({ drawer: false, script: true, hscroll: false });
     // The narrow window's sheet leaves downward: no sideways swipe for it.
     expect(swipeState({ ...none, scriptOpen: true, pointerInScript: true, narrow: true }).script).toBe(false);
-    // The drawer covers the room: only it can be swiped.
-    expect(swipeState({ ...none, railOpen: true, scriptOpen: true, pointerInScript: true }).script).toBe(false);
+    // Both open side by side: the pointer says which one a swipe closes.
+    expect(swipeState({ ...none, railOpen: true, scriptOpen: true, pointerInScript: true })).toEqual({ drawer: false, script: true, hscroll: false });
+    expect(swipeState({ ...none, railOpen: true, scriptOpen: true })).toEqual({ drawer: true, script: false, hscroll: false });
     expect(swipeState({ ...none, railOpen: true, pointerOverScroller: true }).hscroll).toBe(true);
   });
 

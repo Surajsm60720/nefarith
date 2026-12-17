@@ -85,6 +85,10 @@ import { useTalk } from "./useTalk.ts";
 import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
+import { Icon } from "./icons.tsx";
+import { followGlass } from "./replyGlass.ts";
+import { ListeningChip, NameChip, TimeChip, useListenSeconds, useOpeningMoment } from "./StageChrome.tsx";
+import { ChatHeader } from "./Script.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 import { bootThread, isUnreachable, keepTrying } from "./retry.ts";
@@ -100,8 +104,8 @@ const LogsPanel = lazyPanel(async () => (await import("./LogsPanel.tsx")).LogsPa
 const SettingsPanel = lazyPanel(async () => (await import("./SettingsPanel.tsx")).SettingsPanel);
 
 /** Inside the Mac app, its own Settings window holds what the Settings tab does; that tab is for browsers. */
-const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
-const BROWSER_RAIL_TABS: readonly RailTab[] = [...NATIVE_RAIL_TABS, "settings"];
+/** The Library's tabs, the same in the Mac app and a browser. Settings is the gear's own sheet (a browser) or window (the Mac). */
+const LIBRARY_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
 
 type ChatMessage = {
   id: string;
@@ -174,6 +178,11 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("nef.activeThread"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [title, setTitle] = useState("New chat");
+  // The open chat's name in the browser tab (the window's title bar in the Mac app stays the app's).
+  useEffect(() => {
+    if (nativePlatform()) return;
+    document.title = title && title !== "New chat" ? `${title} – Nefarith` : "Nefarith";
+  }, [title]);
   /** The open chat is a roundtable: all five at the table (apps/hub/roundtable.ts). */
   const [roundtable, setRoundtable] = useState(false);
   /** This round at the table: who the hub said will answer, who has. */
@@ -223,6 +232,10 @@ export default function App() {
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
   const [railTab, setRailTab] = useState<RailTab>("memory");
+  /** A browser's Settings, as a sheet over the stage (the Mac app opens its own Settings window instead). */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // The reply glass follows Settings › Appearance › Reply box (replyGlass.ts).
+  useEffect(() => followGlass(), []);
   /** The Script (full transcript) beside or under the stage. */
   const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
@@ -1961,8 +1974,12 @@ export default function App() {
   useEffect(() => {
     if (railOpen) {
       menuRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+      // Escape anywhere but the Chats panel (its own Escape closes it) or a menu over the stage.
       const onKey = (event: globalThis.KeyboardEvent) => {
-        if (event.key === "Escape") setRailOpen(false);
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        const at = document.activeElement;
+        if (at?.closest("#script, #cast-menu, .settings-sheet, input, textarea, select")) return;
+        setRailOpen(false);
       };
       window.addEventListener("keydown", onKey);
       menuWasOpen.current = true;
@@ -1996,7 +2013,8 @@ export default function App() {
   const talk = useTalk({
     canTalk: Boolean(activeId) && !streaming,
     busy: streaming || speaking || speechPending || nudgeSpeaking,
-    paused: railOpen,
+    // Only while something covers her (the Library on a phone, a browser's Settings sheet).
+    paused: (railOpen && narrow) || settingsOpen,
     typing: typingPause,
     beforeListen() {
       // Pressing talk here: her voice comes back to this machine, and the iPhone goes quiet.
@@ -2101,6 +2119,7 @@ export default function App() {
     }
   };
   const topbarRef = useRef<HTMLElement | null>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
   useEffect(() => windowDragFor(topbarRef.current), []);
 
   /** The camera button: on goes through the Mac app (only it may start camera mode); off goes straight to the hub. */
@@ -2128,7 +2147,6 @@ export default function App() {
   }
 
   // Two-finger swipes in the Mac app (swipe.ts): the drawer leaves left, the side Script right.
-  const scrimRef = useRef<HTMLDivElement>(null);
   const swipeClose = useRef<(target: SwipeTarget) => void>(() => undefined);
   swipeClose.current = (target) => {
     if (target === "drawer") setRailOpen(false);
@@ -2138,7 +2156,8 @@ export default function App() {
   const [swipeDriver] = useState(() =>
     createSwipeDriver<HTMLElement>({
       panel: (target) => (target === "drawer" ? menuRef.current : scriptPanelRef.current),
-      scrim: () => scrimRef.current,
+      // No scrim: the Library sits beside her.
+      scrim: () => null,
       mark: (target) => {
         if (target) document.documentElement.dataset.swiping = target;
         else delete document.documentElement.dataset.swiping;
@@ -2401,18 +2420,27 @@ export default function App() {
       setRailTab("memory");
       setMemoryTick((tick) => tick + 1);
       setRailOpen(true);
+    } else if (target.tab === "settings") {
+      openSettings(target.section === "connections");
     } else {
-      if (target.tab === "settings") {
-        setSettingsTick((tick) => tick + 1);
-        if (target.section === "connections") setConnectionsShown((tick) => tick + 1);
-      }
       if (target.tab === "notes") setNotesTick((tick) => tick + 1);
       setRailTab(target.tab);
       setRailOpen(true);
     }
   }
 
-  const railTabs = nativePlatform() ? NATIVE_RAIL_TABS : BROWSER_RAIL_TABS;
+  const railTabs = LIBRARY_TABS;
+
+  /** The gear and the plug: the Mac app's Settings window, or a browser's own Settings sheet. */
+  function openSettings(connections = false) {
+    if (nativePlatform()) {
+      postNative({ type: "open", view: connections ? "settings.connectors" : "settings" });
+      return;
+    }
+    setSettingsTick((tick) => tick + 1);
+    if (connections) setConnectionsShown((tick) => tick + 1);
+    setSettingsOpen(true);
+  }
 
   function openNotes() {
     setRailTab("notes");
@@ -2454,51 +2482,65 @@ export default function App() {
             if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
           }}
         />
-      ) : railTab === "settings" ? (
-        <SettingsPanel
-          refreshKey={settingsTick}
-          connectorsKey={connectorsTick}
-          showConnections={connectionsShown}
-          onSpeakReplies={(on) => applyHouseSpeakRef.current(on, true)}
-          cast={manifest?.agents}
-          onCastChanged={() => setCastTick((tick) => tick + 1)}
-        />
       ) : (
         <LogsPanel refreshKey={logsTick} open={railOpen} nameFor={nameFor} />
       ),
     // The callbacks use only state setters and refs, so they never go stale.
     // railOpen only matters to the Logs (they stop polling while the drawer is shut).
-    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
+    [railTab, memoryTick, memoryFilter, notesTick, activeId, notesChange, remindersTick, logsTick, railTab === "logs" && railOpen],
   );
 
+  const listening = talk.phase === "listening";
+  // The dock's height, so a phone's Chats panel ends just above the message box (--dock-h).
+  useEffect(() => {
+    const dock = dockRef.current;
+    const house = dock?.closest<HTMLElement>(".house");
+    if (!dock || !house) return;
+    const observer = new ResizeObserver(() => house.style.setProperty("--dock-h", `${Math.round(dock.getBoundingClientRect().height)}px`));
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
+  const listenSeconds = useListenSeconds(listening);
+  const opening = useOpeningMoment();
+  // The Library covers the stage on a phone (it fills the screen there); beside her otherwise.
+  const libraryCovers = railOpen && narrow;
   return (
     <div
-      className={`house${railOpen ? " menu-open" : ""}${ducked ? " ducked" : ""}`}
+      className={`house${railOpen ? " menu-open" : ""}${scriptOpen ? " chats-open" : ""}${ducked ? " ducked" : ""}`}
+      data-drawer={railOpen || undefined}
       style={{
         ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c",
         ["--stage-glow" as string]: glowFor(stageAgent?.id, stageAgent?.accent ?? "#0a5c5c"),
       }}
     >
-      <header ref={topbarRef} className="topbar" inert={railOpen || undefined}>
-        <button
-          ref={menuButtonRef}
-          type="button"
-          className="menu-button"
-          aria-expanded={railOpen}
-          aria-controls="menu"
-          onClick={() => setRailOpen((open) => !open)}
-        >
-          <span className="menu-glyph" aria-hidden="true" />
-          <span className="sr-only">Menu</span>
-        </button>
-        <p className="brand">Nefarith</p>
-        <p className="chat-title" title={title}>
-          {title}
-        </p>
-        <HeadphonesSign />
-        <div className="topbar-controls">
+      <header ref={topbarRef} className="topbar" inert={libraryCovers || settingsOpen || undefined}>
+        <div className="switcher" role="group" aria-label="Panels">
+          <button
+            type="button"
+            ref={scriptToggleRef}
+            className="switcher-item"
+            aria-pressed={scriptOpen}
+            aria-controls="script"
+            onClick={() => toggleScript()}
+          >
+            <Icon name="chats" size={17} />
+            <span>Chats</span>
+          </button>
+          <button
+            ref={menuButtonRef}
+            type="button"
+            className="switcher-item"
+            aria-pressed={railOpen}
+            aria-controls="menu"
+            onClick={() => setRailOpen((open) => !open)}
+          >
+            <Icon name="library" size={17} />
+            <span>Library</span>
+          </button>
+        </div>
+        <div className="topbar-end">
           {roundtable ? (
-            <button type="button" className="pill leave-table" disabled={busyNow} onClick={() => void leaveTable()}>
+            <button type="button" className="chip glass-chip leave-table" disabled={busyNow} onClick={() => void leaveTable()}>
               <svg className="leave-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                 <path
                   d="M9.5 2.5h-6v11h6M7 8h7M11.5 5.5 14 8l-2.5 2.5"
@@ -2512,66 +2554,61 @@ export default function App() {
               <span className="leave-label">Leave table</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            ref={scriptToggleRef}
-            className={`pill script-toggle${scriptOpen ? " on" : ""}`}
-            aria-expanded={scriptOpen}
-            aria-controls="script"
-            onClick={() => toggleScript()}
-          >
-            <span className="script-glyph" aria-hidden="true" />
-            <span className="script-label">Chats</span>
+          {listening ? <ListeningChip seconds={listenSeconds} /> : opening.showing && !roundtable ? <TimeChip hour={opening.hour} /> : null}
+          <HeadphonesSign />
+          <button type="button" className="round-button" aria-label="Connections" title="Connections" onClick={() => openSettings(true)}>
+            <Icon name="plug" size={19} />
           </button>
-          <button
-            type="button"
-            className={`pill voice-toggle${voiceOn ? " on" : ""}`}
-            aria-pressed={voiceOn}
-            onClick={toggleVoice}
-          >
-            <span className="voice-dot" aria-hidden="true" />
-            <span className="voice-label">{voiceOn ? "Voice on" : "Voice off"}</span>
+          <button type="button" className="round-button" aria-label="Settings" title="Settings" onClick={() => openSettings()}>
+            <Icon name="gear" size={19} />
           </button>
-          <div className="segmented" role="group" aria-label="Reply language">
-            <button
-              type="button"
-              aria-pressed={voiceLocale === "en"}
-              disabled={busyNow}
-              onClick={() => void setLocale("en")}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              aria-pressed={voiceLocale === "jp"}
-              disabled={busyNow}
-              onClick={() => void setLocale("jp")}
-            >
-              JP
-            </button>
-          </div>
         </div>
       </header>
 
-      <div ref={scrimRef} className="scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
+      {stageAgent && !roundtable ? (
+        <div className="stage-chips" inert={libraryCovers || settingsOpen || (scriptOpen && narrow) || undefined}>
+          <NameChip
+            agent={stageAgent}
+            cast={cast}
+            listening={listening}
+            busy={busyNow}
+            onPick={(id) => {
+              stopAllSpeech();
+              void selectAgent(id);
+            }}
+            onInvite={inviteEveryone}
+            voiceOn={voiceOn}
+            onVoice={toggleVoice}
+            locale={voiceLocale}
+            onLocale={(next) => void setLocale(next)}
+          />
+        </div>
+      ) : null}
+
       <aside
         ref={menuRef}
         className="menu"
         id="menu"
-        aria-label="Menu"
+        aria-label="Library"
         aria-hidden={!railOpen}
-        inert={!railOpen || undefined}
+        inert={!railOpen || settingsOpen || undefined}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setRailOpen(false);
+          }
+        }}
       >
-        <div className="menu-head">
-          <p className="brand">Nefarith</p>
-          <button type="button" className="pill" onClick={() => setRailOpen(false)}>
-            Close
+        <div className="panel-head">
+          <h2 className="panel-title">Library</h2>
+          <button type="button" className="panel-close" aria-label="Close Library" title="Close" onClick={() => setRailOpen(false)}>
+            <Icon name="close" size={17} />
           </button>
         </div>
         <div
-          className={`rail-tabs${railTabs.length > 4 ? " many" : ""}`}
+          className="rail-tabs panel-tabs"
           role="tablist"
-          aria-label="Menu sections"
+          aria-label="Library sections"
           style={{ ["--n" as string]: railTabs.length, ["--i" as string]: Math.max(0, railTabs.indexOf(railTab)) }}
         >
           {railTabs.map((tab) => (
@@ -2589,7 +2626,6 @@ export default function App() {
                 if (tab === "reminders") setRemindersTick((tick) => tick + 1);
                 if (tab === "notes") setNotesTick((tick) => tick + 1);
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
-                if (tab === "settings") setSettingsTick((tick) => tick + 1);
               }}
             >
               {RAIL_TAB_NAMES[tab]}
@@ -2602,7 +2638,6 @@ export default function App() {
             what={RAIL_TAB_NAMES[railTab]}
             onRetry={() => {
               LogsPanel.reload();
-              SettingsPanel.reload();
             }}
           >
             <Suspense fallback={<PanelLoading />}>{drawerPanel}</Suspense>
@@ -2613,7 +2648,48 @@ export default function App() {
         </p>
       </aside>
 
-      <main className={`room${scriptOpen ? " script-open" : ""}`} inert={railOpen || undefined}>
+      {settingsOpen ? (
+        <div className="sheet-backdrop" onClick={(event) => event.target === event.currentTarget && setSettingsOpen(false)}>
+          <section
+            className="settings-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-sheet-title"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setSettingsOpen(false);
+              }
+            }}
+          >
+            <div className="panel-head sheet-head">
+              <h2 className="panel-title" id="settings-sheet-title">
+                Settings
+              </h2>
+              <button type="button" className="sheet-done" autoFocus onClick={() => setSettingsOpen(false)}>
+                Done
+              </button>
+            </div>
+            <div className="sheet-body">
+              <PanelBoundary what="Settings" onRetry={() => SettingsPanel.reload()}>
+                <Suspense fallback={<PanelLoading />}>
+                  <SettingsPanel
+                    refreshKey={settingsTick}
+                    connectorsKey={connectorsTick}
+                    showConnections={connectionsShown}
+                    onSpeakReplies={(on) => applyHouseSpeakRef.current(on, true)}
+                    cast={manifest?.agents}
+                    onCastChanged={() => setCastTick((tick) => tick + 1)}
+                  />
+                </Suspense>
+              </PanelBoundary>
+              <p className="sheet-note">Shortcuts, permissions, iPhone pairing and the hub live in the Mac app.</p>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      <main className={`room${scriptOpen ? " script-open" : ""}`} inert={libraryCovers || settingsOpen || undefined}>
         <Stage
           agent={stageAgent}
           cast={cast}
@@ -2696,8 +2772,8 @@ export default function App() {
             }
           }}
         >
-          <div className="script-head">
-            <div className="script-tabs" role="tablist" aria-label="Chats">
+          <div className="script-head panel-head">
+            <div className="script-tabs panel-tabs" role="tablist" aria-label="Chats">
               <button
                 type="button"
                 role="tab"
@@ -2725,14 +2801,15 @@ export default function App() {
                 Past chats
               </button>
             </div>
-            <button type="button" className="script-close" onClick={() => toggleScript(false)}>
-              Close
+            <button type="button" className="panel-close" aria-label="Close Chats" title="Close" onClick={() => toggleScript(false)}>
+              <Icon name="close" size={17} />
             </button>
           </div>
           <div className="script-body" id="script-body" role="tabpanel" aria-labelledby={`script-tab-${scriptView}`}>
           {scriptView === "lines" ? (
             <Script
               ref={messagesBox}
+              header={stageAgent ? <ChatHeader agent={roundtable ? null : stageAgent} title={roundtable ? "Everyone" : undefined} /> : null}
               lines={lines}
               agentFor={agentFor}
               thinkingAgent={thinkingAgent}
@@ -2755,6 +2832,7 @@ export default function App() {
           ) : (
             <ChatsPanel
               chats={threads}
+              cast={cast}
               activeId={activeId}
               marked={markedChats}
               busy={busyNow}
@@ -2774,7 +2852,7 @@ export default function App() {
           </div>
         </aside>
 
-        <div className="dock">
+        <div className="dock" ref={dockRef}>
           <form className={`composer${micLive ? " live" : ""}${cameraButton ? " with-camera" : ""}`} onSubmit={(event) => void send(event)}>
             <MicButton
               phase={talk.phase}

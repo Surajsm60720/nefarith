@@ -27,8 +27,8 @@ export function parseSwipe(d: Record<string, unknown>): SwipeCommand | null {
 }
 
 /**
- * The drawer closes with a swipe left from anywhere while it's open (it covers the stage). The
- * side Script closes with a swipe right while the pointer is over it; the narrow window's sheet
+ * The Library closes with a swipe left from anywhere but the Chats panel while it's open. The
+ * Chats panel closes with a swipe right while the pointer is over it (both can be open); the narrow window's sheet
  * leaves downward, scrolling's own direction, so it has no swipe. With nothing open, nothing is
  * swipeable and the stage and scrolling behave as before.
  */
@@ -40,8 +40,8 @@ export function swipeState(input: {
   pointerOverScroller: boolean;
 }): SwipeState {
   return {
-    drawer: input.railOpen,
-    script: !input.railOpen && input.scriptOpen && !input.narrow && input.pointerInScript,
+    drawer: input.railOpen && !input.pointerInScript,
+    script: input.scriptOpen && !input.narrow && input.pointerInScript,
     hscroll: input.pointerOverScroller,
   };
 }

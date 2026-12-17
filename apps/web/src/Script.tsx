@@ -2,6 +2,8 @@ import { forwardRef, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
 import { noticeAsk, noticeText, type MemoryNotice } from "./memory.ts";
 import { chipLabel, chipText, type ReminderChip } from "./reminders.ts";
+import { Face } from "./faces.tsx";
+import { useMoodWord } from "./moodWords.ts";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
@@ -18,6 +20,8 @@ type ScriptLine = {
 };
 
 type Props = {
+  /** Her face, name and mood at the top (ChatHeader); the lines scroll on under it. */
+  header?: ReactNode;
   lines: ScriptLine[];
   agentFor: (id: string | null | undefined) => CastAgent | null;
   /** Who is thinking right now, if a reply hasn't started yet. */
@@ -45,6 +49,28 @@ type Props = {
   /** Done or Snooze under a line a reminder went off as. */
   onReminderAction?: (chip: ReminderChip, action: "done" | "snooze") => void;
 };
+
+/**
+ * The top of This chat, as the iPhone's chat header: her face on its own, and overlapping its
+ * lower edge her name and her mood now in a glass capsule, like Messages. No band behind it: the
+ * lines scroll on underneath and fade as they go.
+ */
+export function ChatHeader({ agent, title }: { agent: CastAgent | null; title?: string }) {
+  const mood = useMoodWord(agent?.id);
+  return (
+    <div className="chat-header">
+      {agent ? <Face agent={agent} size={52} className="chat-header-face" /> : null}
+      <p className="chat-header-capsule">
+        <span className="chat-header-name">{title ?? agent?.displayName ?? "Nefarith"}</span>
+        {mood && agent ? (
+          <span className="chat-header-mood" style={{ color: mood.caption }}>
+            {mood.en}
+          </span>
+        ) : null}
+      </p>
+    </div>
+  );
+}
 
 /** The English under a Japanese line. */
 export function Gloss({ text, className = "gloss" }: { text: string | undefined; className?: string }) {
@@ -171,6 +197,7 @@ function BellGlyph() {
 /** The full conversation, like a visual novel's backlog. */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
   {
+    header,
     lines,
     agentFor,
     thinkingAgent,
@@ -204,12 +231,14 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
           .map((chip) => <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} onAct={onReminderAction} />),
       );
   return (
-    <section className="script" ref={ref} aria-label="Conversation">
+    <>
+    {header}
+    <section className={`script${header ? " under-header" : ""}`} ref={ref} aria-label="Conversation">
       {lines.length === 0 && !thinkingAgent ? (
         <div className="script-empty">
           <p className="script-empty-title">Say hi to {onStageName}.</p>
           <p>
-            Everything you and the cast say lands here. Call someone by name to bring her in: “{agentFor("capella")?.shortName ?? "Ellie"}, can you…”.
+            Everything you and the cast say shows up here. Call someone by name to bring her in: “{agentFor("capella")?.shortName ?? "Ellie"}, can you…”.
           </p>
         </div>
       ) : (
@@ -294,5 +323,6 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
         {announcement}
       </p>
     </section>
+    </>
   );
 });

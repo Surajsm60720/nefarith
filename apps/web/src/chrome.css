@@ -1,0 +1,1045 @@
+/*
+ * The window is the stage. Over her, top to bottom in the stacking order:
+ *   menus over the stage (the cast menu)          z 6
+ *   a phone's full-width Chats and Library         z 5
+ *   the top bar: Chats · Library, chips, buttons   z 4
+ *   the name chip                                  z 4
+ *   Chats and Library, floating beside her         z 3
+ *   her reply pill and the message box (the dock)  z 2 (the pill is in the stage, under the panels)
+ *   her (the canvas runs under the top bar and the dock), the sky
+ * Opening Chats or Library never resizes the stage, so she never moves; her reply and the message
+ * box re-centre in the room the panels leave (--front-l, --front-r), and the panels sit above them
+ * when the window is too narrow for both.
+ */
+
+.house {
+  --library-w: min(400px, calc(100vw - 16px - var(--safe-left) - var(--safe-right)));
+  --script-width: clamp(340px, 30vw, 440px);
+  /* What each open panel takes from the left and right of the room. */
+  --free-l: 0px;
+  --free-r: 0px;
+  /* Where her reply and the message box sit: out of the panels' way while at least 420 px stays free. */
+  --front-l: clamp(0px, calc(100vw - var(--free-r) - 420px), var(--free-l));
+  --front-r: clamp(0px, calc(100vw - var(--free-l) - 420px), var(--free-r));
+}
+
+.house.menu-open {
+  --free-l: calc(var(--library-w) + 8px + var(--safe-left));
+}
+
+.house.chats-open {
+  --free-r: calc(var(--script-width) + 8px + var(--safe-right));
+}
+
+.stage-front {
+  left: var(--front-l);
+  right: var(--front-r);
+  transition: left 300ms var(--ease-out), right 300ms var(--ease-out);
+}
+
+/* ---------- Glass on the night: chips, round buttons, the switcher ---------- */
+
+/* Night glass for the controls over her: a little more solid than the reply glass so they always read. */
+.glass-chip,
+.round-button,
+.switcher,
+.glass-menu,
+.headphones-sign {
+  background: rgb(30 28 40 / 0.42);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  backdrop-filter: blur(18px) saturate(1.6);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.06), 0 6px 18px rgb(0 0 0 / 0.18);
+  color: var(--moon);
+}
+
+.topbar-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Chats · Library: a glass capsule of two toggles (both can be on). */
+.switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+}
+
+.switcher-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--moon);
+  font-size: 0.88rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.switcher-item .icon {
+  opacity: 0.85;
+}
+
+.switcher-item:hover {
+  background: rgb(255 255 255 / 0.07);
+}
+
+.switcher-item[aria-pressed="true"] {
+  background: rgb(255 255 255 / 0.14);
+  color: color-mix(in oklab, var(--glow) 70%, white);
+}
+
+.switcher-item[aria-pressed="true"] .icon {
+  opacity: 1;
+}
+
+.round-button {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms var(--ease-out);
+}
+
+.round-button:hover {
+  background: rgb(52 48 66 / 0.6);
+}
+
+.round-button:active {
+  transform: scale(0.94);
+}
+
+.switcher-item:focus-visible,
+.round-button:focus-visible,
+.glass-chip:focus-visible,
+.cast-row:focus-visible,
+.mini-seg button:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
+}
+
+/* Chips: the time of day, Listening, her name, Leave table. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.time-chip-icon {
+  color: var(--glow);
+}
+
+.listening-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 0 3px rgb(255 69 58 / 0.22);
+}
+
+.listening-time {
+  min-width: 2.2em;
+  color: rgb(236 233 244 / 0.7);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.leave-table {
+  cursor: pointer;
+}
+
+.leave-table:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+/* ---------- Her name chip and the cast menu ---------- */
+
+.stage-chips {
+  position: absolute;
+  z-index: 4;
+  top: var(--bar-h);
+  left: calc(16px + var(--safe-left) + var(--free-l));
+  transition: left 300ms var(--ease-out);
+}
+
+.name-chip-wrap {
+  position: relative;
+}
+
+.name-chip {
+  height: 42px;
+  padding: 0 14px 0 5px;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.name-chip:disabled {
+  cursor: default;
+}
+
+.name-chip-mood {
+  margin-left: -2px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.name-chip-mood::before {
+  content: "· ";
+  color: rgb(236 233 244 / 0.5);
+}
+
+.name-chip-chevron {
+  opacity: 0.7;
+}
+
+.glass-menu {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 260px;
+  display: grid;
+  padding: 6px;
+  border-radius: 20px;
+  background: rgb(30 28 40 / 0.72);
+}
+
+.glass-menu-rule {
+  height: 1px;
+  margin: 4px 10px;
+  background: rgb(255 255 255 / 0.1);
+}
+
+.cast-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--moon);
+  font: inherit;
+  font-size: 0.92rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cast-row:hover:not(:disabled):not(.cast-row-static) {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.cast-row:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.cast-row-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.cast-row-check {
+  color: var(--glow);
+}
+
+.cast-row-quiet {
+  font-size: 0.86rem;
+  color: rgb(236 233 244 / 0.86);
+}
+
+.cast-row-static {
+  cursor: default;
+}
+
+.cast-row-glyph {
+  width: 28px;
+  display: grid;
+  place-items: center;
+  color: rgb(236 233 244 / 0.7);
+}
+
+/* A small on/off switch inside a menu row; the row is the control. */
+.mini-switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.16);
+  transition: background-color 160ms ease;
+}
+
+.mini-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  transition: transform 200ms var(--ease-out);
+}
+
+.mini-switch.on {
+  background: color-mix(in oklab, var(--glow) 80%, black);
+}
+
+.mini-switch.on::after {
+  transform: translateX(14px);
+}
+
+.mini-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.24);
+}
+
+.mini-seg button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(236 233 244 / 0.7);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-seg button[aria-checked="true"] {
+  background: rgb(255 255 255 / 0.16);
+  color: var(--moon);
+}
+
+.mini-seg button:disabled {
+  cursor: wait;
+}
+
+/* ---------- Faces ---------- */
+
+.face {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 30%, color-mix(in oklab, var(--face-glow) 45%, transparent), transparent 72%),
+    color-mix(in oklab, var(--face-accent) 55%, #14121b);
+}
+
+.face img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.face-initial {
+  font-family: var(--font-brand);
+  font-weight: 700;
+  font-size: 0.82em;
+  color: var(--face-glow);
+  line-height: 1;
+}
+
+/* ---------- The touch hint: words only, never a light on her ---------- */
+
+.touch-hint {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: rgb(30 28 40 / 0.66);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.16);
+  color: var(--moon);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(18px, -50%);
+  animation: hint-in 200ms ease both;
+}
+
+@keyframes hint-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Over a part of her that can be touched, the pointer says so; nothing on her lights up. */
+.stage-canvas[data-touch] {
+  cursor: pointer;
+}
+
+.stage-canvas[data-touch="arm"],
+.stage-canvas[data-touch="chest"],
+.stage-canvas[data-touch="belly"] {
+  cursor: grab;
+}
+
+/* No tap flash, focus ring or selection tint on her, in any browser or web view. */
+.stage-canvas,
+.stage-canvas canvas,
+.figure {
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+}
+
+.stage-canvas canvas::selection {
+  background: transparent;
+}
+
+/* ---------- Chats and Library: floating panels, every corner round ---------- */
+
+.menu,
+.script-panel {
+  position: fixed;
+  z-index: 3;
+  top: var(--bar-h);
+  bottom: calc(8px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 0;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 22px;
+  background:
+    radial-gradient(ellipse 90% 40% at 50% -6%, color-mix(in srgb, var(--surface) 75%, transparent), transparent 70%),
+    color-mix(in srgb, var(--paper) 92%, transparent);
+  -webkit-backdrop-filter: blur(30px) saturate(1.5);
+  backdrop-filter: blur(30px) saturate(1.5);
+  color: var(--ink);
+  color-scheme: light dark;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 30px 80px -20px rgb(0 0 0 / 0.6);
+  overflow: clip;
+  visibility: hidden;
+  transition:
+    transform 360ms var(--ease-out),
+    visibility 0s linear 360ms;
+}
+
+.menu {
+  left: calc(8px + var(--safe-left));
+  width: var(--library-w);
+  padding-bottom: 10px;
+  transform: translateX(calc(-100% - 24px));
+}
+
+.script-panel {
+  right: calc(8px + var(--safe-right));
+  width: var(--script-width);
+  transform: translateX(calc(100% + 24px));
+}
+
+.menu-open .menu,
+.room.script-open .script-panel {
+  visibility: visible;
+  transform: none;
+  transition:
+    transform 360ms var(--ease-out),
+    visibility 0s;
+}
+
+/* A two-finger swipe in the Mac app moves a panel with the fingers (swipe.ts). */
+[data-swiping] .menu,
+[data-swiping] .script-panel {
+  transition: none;
+}
+
+/* One head for both: the tabs, then a round Close. */
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.panel-head .panel-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel-title {
+  margin: 0;
+  padding-left: 4px;
+  font-family: var(--font-brand);
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.menu .panel-head .panel-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+/* The Library's tabs share the head row with Close, as Chats' do. */
+.menu .panel-head {
+  display: contents;
+}
+
+.menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 8px;
+}
+
+.menu > .panel-tabs {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.menu .panel-close {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.menu > .menu-panel,
+.menu > .health {
+  grid-column: 1 / -1;
+}
+
+.panel-close {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--seg-track);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.panel-close:hover {
+  background: var(--seg-thumb);
+  color: var(--ink);
+}
+
+.panel-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The panels' tabs: the same capsule segmented control as Chats · Library over the stage. */
+.menu,
+.script-panel,
+.settings-sheet {
+  --seg-track: rgb(27 24 48 / 0.06);
+  --seg-thumb: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .menu,
+  .script-panel,
+  .settings-sheet {
+    --seg-track: rgb(255 255 255 / 0.06);
+    --seg-thumb: rgb(255 255 255 / 0.13);
+  }
+}
+
+.panel-tabs.rail-tabs,
+.panel-tabs.script-tabs {
+  margin: 0;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--seg-track);
+}
+
+.panel-tabs.rail-tabs::before,
+.panel-tabs.script-tabs::before {
+  border-radius: 999px;
+  background: var(--seg-thumb);
+}
+
+.panel-tabs .rail-tab {
+  min-height: 32px;
+  border-radius: 999px;
+}
+
+/* Chats inside: This chat or Past chats under the head. */
+.script-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.script-panel .script-body {
+  position: relative;
+}
+
+.script-panel .script {
+  mask-image: linear-gradient(to bottom, transparent 0, black 18px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 18px);
+  padding: 4px 12px 14px;
+}
+
+/* Under her header the lines start below it and, scrolling up, fade as they pass behind it:
+   faint behind her face, half there behind the capsule, whole just below it (as on the iPhone). */
+.script-panel .script.under-header {
+  padding-top: 110px;
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 44px, rgb(0 0 0 / 0.06) 70px, rgb(0 0 0 / 0.3) 92px, black 114px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 44px, rgb(0 0 0 / 0.06) 70px, rgb(0 0 0 / 0.3) 92px, black 114px);
+}
+
+.menu .health {
+  margin: 0;
+  padding: 0 4px;
+}
+
+/* ---------- This chat's header: her face, her name and mood on glass; lines scroll under ---------- */
+
+.chat-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  padding: 8px 0 10px;
+  pointer-events: none;
+}
+
+.chat-header-face {
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
+
+.chat-header-capsule {
+  margin: -9px 0 0;
+  max-width: 100%;
+  display: grid;
+  justify-items: center;
+  padding: 4px 16px 5px;
+  border-radius: 18px;
+  background: rgb(14 16 20 / 0.62);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.16);
+  pointer-events: auto;
+}
+
+.chat-header-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-brand);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ece9f4;
+}
+
+.chat-header-mood {
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+/* In light mode the capsule stays glass on the panel, lighter. */
+@media (prefers-color-scheme: light) {
+  .chat-header-capsule {
+    background: rgb(255 255 255 / 0.72);
+    box-shadow: inset 0 0 0 0.5px rgb(27 24 48 / 0.12), 0 2px 8px rgb(27 24 48 / 0.08);
+  }
+
+  .chat-header-name {
+    color: var(--ink);
+  }
+
+  .chat-header-mood {
+    filter: brightness(0.62) saturate(1.4);
+  }
+}
+
+/* ---------- Empty states, the same in both panels ---------- */
+
+.panel-empty,
+.script-empty {
+  max-width: 34ch;
+  margin: 12vh auto 0;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.script-empty {
+  margin-top: 6vh;
+}
+
+.panel-empty-faces {
+  display: flex;
+  margin-bottom: 8px;
+}
+
+.panel-empty-faces .face {
+  box-shadow: 0 0 0 2.5px var(--paper);
+}
+
+.panel-empty-faces .face + .face {
+  margin-left: -8px;
+}
+
+.panel-empty-title,
+.script-empty-title {
+  margin: 0;
+  font-family: var(--font-brand);
+  font-weight: 700;
+  font-size: 1.12rem;
+  color: var(--ink);
+}
+
+.panel-empty-body,
+.script-empty p:not(.script-empty-title) {
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+/* New chat and Invite everyone: capsules with their glyphs. */
+.new-chat,
+.invite-everyone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+}
+
+/* ---------- A browser's Settings sheet ---------- */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right)) calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
+  background: rgb(8 7 14 / 0.5);
+  animation: sheet-fade 200ms ease both;
+}
+
+.settings-sheet {
+  width: min(760px, 100%);
+  max-height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 24px;
+  background: var(--paper);
+  color: var(--ink);
+  color-scheme: light dark;
+  box-shadow: 0 30px 90px -20px rgb(0 0 0 / 0.7);
+  overflow: clip;
+  animation: sheet-rise 260ms var(--ease-out) both;
+}
+
+.sheet-head {
+  justify-content: space-between;
+  padding: 14px 14px 10px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.sheet-done {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--seg-track);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sheet-done:hover {
+  background: var(--seg-thumb);
+}
+
+.sheet-done:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sheet-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 18px calc(18px + var(--safe-bottom));
+}
+
+/* The sheet has its own title. */
+.settings-sheet .settings-panel > .logs-head .logs-title {
+  display: none;
+}
+
+.sheet-note {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+@keyframes sheet-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+}
+
+/* The reply box slider (a browser's Settings). */
+.glass-setting {
+  display: grid;
+  gap: 8px;
+}
+
+.glass-setting-label {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.glass-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.glass-setting-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  accent-color: var(--teal);
+}
+
+.glass-setting-end {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.glass-setting-value {
+  min-width: 3.4em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+/* ---------- Narrow windows and phones ---------- */
+
+@media (max-width: 900px) {
+  /* Panels fill the width over everything (their own Close stays in reach), so nothing re-centres. */
+  .house.menu-open,
+  .house.chats-open {
+    --free-l: 0px;
+    --free-r: 0px;
+  }
+
+  .menu,
+  .script-panel {
+    z-index: 5;
+    top: calc(8px + var(--safe-top));
+    left: calc(8px + var(--safe-left));
+    right: calc(8px + var(--safe-right));
+    width: auto;
+  }
+
+  .script-panel {
+    /* Ends above the message box, which stays at the bottom. */
+    bottom: calc(var(--dock-h, 88px) + 4px);
+    transform: translateY(calc(100% + 24px));
+  }
+
+  .menu {
+    transform: translateY(calc(100% + 24px));
+  }
+
+  .house.chats-open .stage-chips {
+    visibility: hidden;
+  }
+
+  /* A full-width panel covers the top bar: hide it so it doesn't show through the panel's glass. */
+  .house.chats-open .topbar,
+  .house.menu-open .topbar {
+    visibility: hidden;
+  }
+
+  .sheet-backdrop {
+    padding: 0;
+    place-items: stretch;
+  }
+
+  .settings-sheet {
+    width: 100%;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
+    padding-top: var(--safe-top);
+  }
+}
+
+/* Phones: 44 px targets, the time chip only where it fits. */
+@media (max-width: 560px) {
+  .switcher-item {
+    height: 40px;
+    padding: 0 12px 0 10px;
+  }
+
+  .round-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .name-chip {
+    height: 44px;
+  }
+
+  .time-chip {
+    display: none;
+  }
+
+  /* Four tabs in a phone's width: tighter, so "Reminders" fits whole. */
+  .panel-tabs .rail-tab {
+    padding: 0 2px;
+    letter-spacing: -0.015em;
+  }
+
+  .topbar {
+    gap: 6px;
+    padding-left: calc(12px + var(--safe-left));
+    padding-right: calc(12px + var(--safe-right));
+  }
+
+  .stage-chips {
+    left: calc(12px + var(--safe-left));
+  }
+}
+
+@media (pointer: coarse), (max-width: 560px) {
+  .switcher-item,
+  .panel-tabs .rail-tab,
+  .cast-row,
+  .mini-seg button,
+  .sheet-done,
+  .new-chat,
+  .invite-everyone,
+  .memory-kind {
+    min-height: 44px;
+  }
+
+  .send {
+    width: 44px;
+    height: 44px;
+  }
+
+  .round-button,
+  .panel-close {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* A phone on its side: her reply and the message box at the right, so her face stays clear. */
+@media (max-height: 500px) and (max-width: 940px) and (orientation: landscape) {
+  .stage-front {
+    left: 46%;
+    right: calc(var(--safe-right) + 4px);
+  }
+
+  .dock {
+    padding-left: calc(46% + 12px);
+  }
+
+  .dock > * {
+    max-width: none;
+  }
+
+  .stage-chips {
+    top: var(--bar-h);
+  }
+
+  /* Chats takes the left half, full height, so the message box beside it stays in reach. */
+  .script-panel {
+    right: calc(54% + 4px);
+    bottom: calc(8px + var(--safe-bottom));
+    transform: translateX(calc(-100% - 24px));
+  }
+
+  .script-panel .chat-header-face {
+    display: none;
+  }
+
+  .script-panel .script.under-header {
+    padding-top: 56px;
+    mask-image: linear-gradient(to bottom, transparent 0, transparent 28px, black 60px);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 28px, black 60px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu,
+  .script-panel,
+  .stage-front,
+  .stage-chips,
+  .dock,
+  .switcher-item,
+  .round-button,
+  .mini-switch,
+  .mini-switch::after {
+    transition: none;
+  }
+
+  .touch-hint,
+  .sheet-backdrop,
+  .settings-sheet {
+    animation: none;
+  }
+}

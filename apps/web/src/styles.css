@@ -75,13 +75,28 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+  /* The top bar's height: panels and the name chip start under it. */
+  --bar-h: calc(60px + var(--safe-top));
+  /*
+   * The stage's glass (her reply, the message box, your words, the cues over her), after the
+   * iPhone's dark Liquid Glass: a light night tint, a blur, a thin bright rim. How see-through it
+   * is follows Settings › Appearance › Reply box; replyGlass.ts writes --glass-alpha, --glass-blur,
+   * --glass-rim and --glass-text-shadow on the root (these are its 60 % default).
+   */
+  --glass-tint: 30 28 40;
+  --glass-alpha: 0.258;
+  --glass-blur: 14px;
+  --glass-rim: 0.173;
+  --glass-text-shadow: 0 1px 2px rgb(0 0 0 / 0.28);
+  --glass-shadow: inset 0 0 0 0.5px rgb(255 255 255 / var(--glass-rim)), inset 0 1px 0 rgb(255 255 255 / 0.07), 0 10px 30px rgb(0 0 0 / 0.22);
   color-scheme: dark;
 }
 
 /* Dark mode: the panels become raised night glass, so they belong to the stage. */
 @media (prefers-color-scheme: dark) {
   .menu,
-  .script-panel {
+  .script-panel,
+  .settings-sheet {
     --paper: #1b1825;
     --paper-2: #282435;
     --surface: #23202e;
@@ -208,108 +223,23 @@ button {
   mix-blend-mode: overlay;
 }
 
+/* The top bar: a see-through row over her (her canvas runs under it). Chats and Library at the
+   left, chips and the round Connections and Settings buttons at the right (chrome.css). Its empty
+   space drags the Mac app's window (windowDragFor), as a title bar does. */
 .topbar {
   position: relative;
-  z-index: 2;
+  z-index: 4;
   min-width: 0;
-  min-height: 52px;
+  height: var(--bar-h);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(10px + var(--safe-left));
+  padding: calc(8px + var(--safe-top)) calc(16px + var(--safe-right)) 8px calc(16px + var(--safe-left));
 }
 
 /* Inside the Mac app the window's traffic lights sit over the top-left corner. */
 html[data-native="macos"] .topbar {
   padding-left: 84px;
-}
-
-.brand {
-  margin: 0;
-  font-family: var(--font-brand);
-  font-weight: 600;
-  font-size: 1.02rem;
-  letter-spacing: 0.012em;
-  color: var(--moon);
-  user-select: none;
-}
-
-.chat-title {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  padding-left: 10px;
-  border-left: 1px solid var(--hairline);
-  color: var(--moon-dim);
-  font-size: 0.84rem;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  user-select: none;
-}
-
-/* One glass capsule for the window's controls, like a Mac toolbar group. */
-.topbar-controls {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--hairline);
-  border-radius: 999px;
-  background: rgb(255 255 255 / 0.035);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
-}
-
-.menu-button {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 11px;
-  background: transparent;
-  color: var(--moon);
-  cursor: pointer;
-  transition: background-color 150ms ease;
-}
-
-.menu-button:hover {
-  background: rgb(255 255 255 / 0.07);
-}
-
-.menu-button:focus-visible {
-  outline: 2px solid var(--glow);
-  outline-offset: 1px;
-}
-
-/* Two lines, the lower one shorter: quieter than a full hamburger. */
-.menu-glyph,
-.menu-glyph::after {
-  display: block;
-  width: 16px;
-  height: 1.75px;
-  border-radius: 2px;
-  background: currentColor;
-}
-
-.menu-glyph {
-  position: relative;
-  transform: translateY(-3px);
-}
-
-.menu-glyph::before {
-  content: none;
-}
-
-.menu-glyph::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  width: 10px;
 }
 
 .pill {
@@ -415,23 +345,19 @@ html[data-native="macos"] .topbar {
   cursor: wait;
 }
 
+/* The room is one column: the stage, then the dock. Chats and Library float over it (chrome.css),
+   so opening either never resizes the stage and she never moves. */
 .room {
-  --script-width: clamp(340px, 30vw, 440px);
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 0;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   grid-template-areas:
-    "stage script"
-    "dock script";
+    "stage"
+    "dock";
   /* Sideways only: her canvas reaches up under the top bar (the house clips at the window). */
   overflow-x: clip;
   overflow-y: visible;
-  transition: grid-template-columns 300ms var(--ease-out);
-}
-
-.room.script-open {
-  grid-template-columns: minmax(0, 1fr) var(--script-width);
 }
 
 /* ---------- Stage ---------- */
@@ -817,15 +743,30 @@ html[data-native="macos"] .topbar {
   pointer-events: auto;
 }
 
-/* Glass that floats over her: blurred night, a lit top edge, a soft shadow. */
+/* Glass that floats over her: the stage's glass (--glass-*), following Settings › Appearance › Reply box. */
 .heard,
 .dialogue,
 .cast,
+.look-cue,
+.camera-cue,
+.model-cue,
 .stage-notes .note-text,
 .stage-notes .reminder-chip,
 .line-actions .reminder-chip {
-  -webkit-backdrop-filter: blur(20px) saturate(1.5);
-  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+}
+
+.heard,
+.look-cue,
+.camera-cue,
+.model-cue,
+.stage-notes .note-text,
+.stage-notes .note-proposed .note-text {
+  background: rgb(var(--glass-tint) / var(--glass-alpha));
+  border-color: transparent;
+  box-shadow: var(--glass-shadow);
+  text-shadow: var(--glass-text-shadow);
 }
 
 /* She's looking at the owner's screen or at them: says so while it happens, never quietly. */
@@ -958,9 +899,8 @@ html[data-native="macos"] .topbar {
 }
 
 .dialogue-gloss {
-  margin: 8px 0 0;
-  padding-top: 8px;
-  border-top: 1px solid var(--hairline);
+  margin: 4px 0 0;
+  color: rgb(236 233 244 / 0.74);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -1018,54 +958,40 @@ html[data-native="macos"] .topbar {
   outline-color: var(--glow);
 }
 
-/* The dialogue box: night glass with her colour along the top edge. The Mac app sets how
-   solid the glass is (Settings › Appearance › Reply box) through --dialogue-glass, and a
-   shadow under the words when it's thin (--dialogue-text-shadow); the web keeps 60 %. */
+/* Her reply: a glass pill with her face, after the iPhone's ReplyPill. How solid the glass is follows
+   Settings › Appearance › Reply box (the Mac's slider, or this browser's; replyGlass.ts). */
 .dialogue {
   position: relative;
   width: 100%;
-  max-width: 760px;
+  max-width: 764px;
   margin: 0 auto;
-  padding: 14px 22px 18px;
-  border-radius: 24px;
-  border: 1px solid var(--hairline);
-  border-top-color: var(--hairline-hi);
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 40%),
-    color-mix(in oklab, var(--night) var(--dialogue-glass, 60%), transparent);
-  box-shadow: var(--float-shadow);
-  /* Inherited by her name, the line and the gloss. */
-  text-shadow: var(--dialogue-text-shadow, none);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 14px 16px 14px 14px;
+  border-radius: 26px;
+  background: rgb(var(--glass-tint) / var(--glass-alpha));
+  box-shadow: var(--glass-shadow);
+  /* Inherited by the line and the gloss. */
+  text-shadow: var(--glass-text-shadow);
 }
 
-.dialogue::before {
-  content: "";
-  position: absolute;
-  top: -1px;
-  left: 18%;
-  right: 18%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--glow) 80%, transparent), transparent);
-  pointer-events: none;
+.dialogue-face {
+  margin-top: 1px;
 }
 
-.nameplate {
-  margin: 0 0 6px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-brand);
-  font-weight: 700;
-  font-size: 0.92rem;
-  letter-spacing: 0.005em;
-  color: var(--glow);
+.dialogue-words {
+  min-width: 0;
+  align-self: center;
 }
 
-/* Her presence mark beside her name: what she's doing, in her colour. */
-.nameplate-mark {
+/* What she's doing (listening, thinking, speaking), small at the right, in her colour. */
+.dialogue-mark {
   width: 26px;
-  height: 16px;
-  flex: none;
+  height: 18px;
+  align-self: center;
+  opacity: 0.9;
 }
 
 .mark {
@@ -1074,7 +1000,7 @@ html[data-native="macos"] .topbar {
 
 .dialogue-line {
   margin: 0;
-  min-height: 2.5em;
+  min-height: 1.5em;
   color: var(--moon);
   font-size: clamp(1.02rem, 0.7rem + 0.8vw, 1.24rem);
   font-weight: 450;
@@ -1206,115 +1132,30 @@ html[data-native="macos"] .topbar {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--token-glow) 18%, transparent), 0 0 18px color-mix(in oklab, var(--token-glow) 45%, transparent);
 }
 
-/* ---------- Script (conversation) ---------- */
-
-.script-panel {
-  grid-area: script;
-  min-width: 0;
-  min-height: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  overflow: clip;
-  background:
-    radial-gradient(ellipse 90% 50% at 50% -10%, color-mix(in srgb, var(--surface) 70%, transparent), transparent 70%),
-    color-mix(in srgb, var(--paper) 94%, transparent);
-  -webkit-backdrop-filter: blur(30px) saturate(1.4);
-  backdrop-filter: blur(30px) saturate(1.4);
-  color: var(--ink);
-  border-left: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  border-radius: 20px 0 0 0;
-  color-scheme: light dark;
-  transition: visibility 0s linear 300ms;
-}
-
-/* Closed: out of the way and out of the tab order (it's also inert). */
-.room:not(.script-open) .script-panel {
-  visibility: hidden;
-}
-
-.room.script-open .script-panel {
-  visibility: visible;
-  transition-delay: 0s;
-}
-
-.script-head {
-  /* Keeps its width while the column opens, so nothing reflows mid-slide. */
-  width: var(--script-width);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 12px 6px 14px;
-}
-
-.script-tabs {
-  flex: 1;
-}
-
-.script-close {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-.script-close:hover {
-  background: var(--paper-2);
-  color: var(--ink);
-}
-
-.script-close:focus-visible,
-.script-tabs .rail-tab:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
+/* ---------- Script (conversation): inside the Chats panel (chrome.css) ---------- */
 
 .script-body {
   min-height: 0;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-}
-
-.script-body > .script,
-.script-body > .chats-panel {
-  width: var(--script-width);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .script-body > .chats-panel {
   min-height: 0;
-  padding: 10px 16px calc(14px + var(--safe-bottom));
+  padding: 6px 14px calc(14px + var(--safe-bottom));
 }
 
-/* Script button in the top bar: a page with lines. */
-.script-glyph {
-  width: 11px;
-  height: 13px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
-  background: linear-gradient(currentColor, currentColor) 2px 3px / 4px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 2px 6.5px / 4px 1.5px no-repeat;
-}
-
-.script-toggle.on {
-  background: color-mix(in oklab, var(--glow) 16%, transparent);
-  color: var(--moon);
-}
-
-/* Headphones sign, just left of the controls: a status, not a button, so no capsule of its own.
-   Fades in and out; with reduced motion it just appears. */
+/* Headphones sign: a round glass mark at the top right while the Mac's sound goes to them. Not a
+   button. Fades in and out; with reduced motion it just appears. */
 .headphones-sign {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 32px;
-  margin-right: -6px;
-  color: var(--moon-dim);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--moon);
   opacity: 1;
   transition: opacity 180ms ease, display 180ms allow-discrete;
 }
@@ -1331,8 +1172,8 @@ html[data-native="macos"] .topbar {
 }
 
 .headphones-glyph {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1610,14 +1451,19 @@ html[data-native="macos"] .topbar {
 
 .dock {
   grid-area: dock;
-  /* Above her canvas, which reaches under it. */
+  /* Above her canvas, which reaches under it; under the panels (chrome.css). */
   position: relative;
   z-index: 2;
   min-width: 0;
   width: 100%;
-  max-width: 808px;
-  justify-self: center;
-  padding: 0 22px;
+  /* Centred in the room the open panels leave (--front-l, --front-r; chrome.css). */
+  padding: 0 calc(22px + var(--front-r)) 0 calc(22px + var(--front-l));
+  transition: padding 300ms var(--ease-out);
+}
+
+.dock > * {
+  max-width: 764px;
+  margin-inline: auto;
 }
 
 /* The composer: one glass capsule (layering after Wensity's Liquid Multimodal Input, MIT). */
@@ -1629,12 +1475,14 @@ html[data-native="macos"] .topbar {
   gap: 6px;
   align-items: end;
   padding: 6px;
-  border: 1px solid var(--hairline);
+  border: 0;
   border-radius: 28px;
-  background:
-    radial-gradient(ellipse 90% 70% at 50% -10%, #221f2e 0%, #121019 72%);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px -12px rgb(0 0 0 / 0.6);
-  transition: border-color 200ms ease, box-shadow 200ms ease;
+  /* The stage's glass (chrome.css .glass), so it follows Settings › Appearance › Reply box. */
+  background: rgb(var(--glass-tint) / var(--glass-alpha));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+  box-shadow: var(--glass-shadow);
+  transition: box-shadow 200ms ease;
 }
 
 /* Shading at the top and bottom edges (the house's grain shows through). */
@@ -1645,7 +1493,7 @@ html[data-native="macos"] .topbar {
   z-index: -1;
   border-radius: inherit;
   pointer-events: none;
-  background: linear-gradient(to bottom, rgb(0 0 0 / 0.12) 0%, transparent 28%, transparent 72%, rgb(0 0 0 / 0.22) 100%);
+  background: linear-gradient(to bottom, rgb(255 255 255 / 0.05) 0%, transparent 30%);
 }
 
 /* A 1px rim in her colour that lights up when you're in the composer. */
@@ -1664,13 +1512,6 @@ html[data-native="macos"] .topbar {
   transition: opacity 400ms ease;
 }
 
-.composer:hover {
-  border-color: rgb(255 255 255 / 0.12);
-}
-
-.composer:focus-within {
-  border-color: rgb(255 255 255 / 0.14);
-}
 
 .composer:focus-within::after {
   opacity: 0.8;
@@ -1678,8 +1519,7 @@ html[data-native="macos"] .topbar {
 
 /* The mic is open: the whole composer says so, not just the button. The rim turns red and moves. */
 .composer.live {
-  border-color: color-mix(in oklab, var(--rec) 45%, transparent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 30px -12px color-mix(in oklab, var(--rec) 45%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--rec) 45%, transparent), 0 10px 30px -12px color-mix(in oklab, var(--rec) 45%, transparent);
 }
 
 .composer.live::after {
@@ -1992,92 +1832,7 @@ html[data-native="macos"] .topbar {
   text-underline-offset: 2px;
 }
 
-/* ---------- Menu drawer: a floating panel, inset from the window edge ---------- */
-
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  background: rgb(8 7 14 / 0.45);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 260ms ease;
-}
-
-.menu {
-  position: fixed;
-  z-index: 40;
-  top: calc(8px + var(--safe-top));
-  bottom: calc(8px + var(--safe-bottom));
-  left: calc(8px + var(--safe-left));
-  width: min(400px, calc(100vw - 16px - var(--safe-left) - var(--safe-right)));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px 12px;
-  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-  border-radius: 22px;
-  background:
-    radial-gradient(ellipse 90% 40% at 50% -6%, color-mix(in srgb, var(--surface) 75%, transparent), transparent 70%),
-    color-mix(in srgb, var(--paper) 92%, transparent);
-  -webkit-backdrop-filter: blur(30px) saturate(1.5);
-  backdrop-filter: blur(30px) saturate(1.5);
-  color: var(--ink);
-  color-scheme: light dark;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 30px 80px -20px rgb(0 0 0 / 0.6);
-  overflow: clip;
-  transform: translateX(calc(-100% - 24px));
-  transition: transform 360ms var(--ease-out);
-}
-
-.menu-open .menu {
-  transform: none;
-}
-
-/* A two-finger swipe in the Mac app moves the drawer or the Script with the fingers (swipe.ts):
-   no easing of its own until it lets go. */
-[data-swiping] .menu,
-[data-swiping] .scrim,
-[data-swiping] .script-panel {
-  transition: none;
-}
-
-.menu-open .scrim {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.menu-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 32px;
-  padding-left: 4px;
-}
-
-/* The traffic lights sit over the panel's top-left corner in the Mac app. */
-html[data-native="macos"] .menu-head {
-  padding-left: 66px;
-}
-
-.menu .brand {
-  color: var(--ink);
-  font-size: 1rem;
-}
-
-.menu .pill {
-  min-height: 30px;
-  color: var(--muted);
-}
-
-.menu .pill:hover {
-  background: var(--paper-2);
-  color: var(--ink);
-}
-
-.menu .pill:focus-visible {
-  outline-color: var(--focus);
-}
+/* ---------- Library (the drawer) and Chats: floating panels, chrome.css ---------- */
 
 /* The open section: it never grows the drawer; the section scrolls inside it. */
 .menu-panel {
@@ -2154,43 +1909,10 @@ html[data-native="macos"] .menu-head {
   }
 }
 
-/* ---------- Narrow screens: the script is a sheet that pulls up under the stage ---------- */
+/* ---------- Narrow screens: Chats and Library fill the width (chrome.css) ---------- */
 
 @media (max-width: 900px) {
-  .room {
-    --script-width: 100vw;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 0 auto;
-    grid-template-areas:
-      "stage"
-      "script"
-      "dock";
-    transition: grid-template-rows 300ms var(--ease-out);
-  }
-
-  .room.script-open {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(150px, 1fr) min(58dvh, 560px) auto;
-  }
-
-  .script-panel {
-    border-left: 0;
-    border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-    border-radius: 22px 22px 0 0;
-  }
-
-  .script-body > .script,
-  .script-body > .chats-panel,
-  .script-head {
-    width: auto;
-  }
-
-  /* One column as wide as the sheet; a long chat title ellipsizes instead of widening it. */
-  .script-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* With the sheet up, she stays in view; her lines are in the sheet. */
+  /* With Chats up she stays in view behind it; her lines are in it. */
   .room.script-open .stage-front,
   .room.script-open .cast {
     display: none;
@@ -2201,26 +1923,16 @@ html[data-native="macos"] .menu-head {
   }
 
   .dock {
-    padding: 0 12px;
-  }
-
-  .room.script-open .dock {
-    padding-top: 8px;
-  }
-
-  .dialogue {
-    padding: 11px 16px 13px;
-    border-radius: 20px;
+    padding: 0 calc(12px + var(--safe-right)) 0 calc(12px + var(--safe-left));
   }
 
   .dialogue-line {
-    min-height: 2.6em;
     max-height: 6em;
     overflow-y: auto;
   }
 
   .script {
-    padding: 12px 16px 8px;
+    padding: 0 14px 8px;
   }
 
   .script-empty {
@@ -2229,48 +1941,6 @@ html[data-native="macos"] .menu-head {
 }
 
 @media (max-width: 560px) {
-  .chat-title {
-    visibility: hidden;
-  }
-
-  .brand {
-    font-size: 0.98rem;
-  }
-
-  /* The dot alone says on/off; the label stays for screen readers. */
-  .voice-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-  }
-
-  .voice-toggle {
-    width: 34px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  /* The page glyph alone says Script on a phone; the word stays for screen readers. */
-  .script-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-  }
-
-  .script-toggle {
-    width: 34px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  .topbar {
-    gap: 6px;
-  }
-
   .cast {
     top: 8px;
   }
@@ -2308,11 +1978,6 @@ html[data-native="macos"] .menu-head {
     min-width: 46px;
   }
 
-  .voice-toggle,
-  .script-toggle {
-    min-width: 44px;
-  }
-
   .token {
     height: 44px;
     padding: 4px;
@@ -2324,12 +1989,8 @@ html[data-native="macos"] .menu-head {
   }
 }
 
-/* Short screens (landscape phones): a smaller dialogue box, and the sheet leaves her room. */
-@media (max-height: 520px) and (max-width: 900px) {
-  .room.script-open {
-    grid-template-rows: minmax(90px, 1fr) 52dvh auto;
-  }
-
+/* Short screens (landscape phones): a smaller dialogue box. */
+@media (max-height: 520px) and (max-width: 940px) {
   .dialogue-line {
     min-height: 1.5em;
     max-height: 3em;
@@ -2347,7 +2008,6 @@ html[data-native="macos"] .menu-head {
   .sigil-ring,
   .sigil-letter,
   .menu,
-  .scrim,
   .composer,
   .composer::after,
   .mic,

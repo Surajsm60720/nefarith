@@ -3,6 +3,7 @@ import { lazyPanel, PanelBoundary, PanelLoading } from "./lazyPanel.tsx";
 import type { CastAgent } from "./cast.ts";
 import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
 import { TalkOverSetting } from "./TalkOverSetting.tsx";
+import { GLASS_DEFAULT, GLASS_MAX, GLASS_MIN, storedGlass, storeGlass } from "./replyGlass.ts";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
   type HubSettings,
@@ -167,7 +168,7 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
               );
             })}
           </div>
-          <p className="logs-note">How every device starts. The Voice switch above the chat changes it until the page reloads.</p>
+          <p className="logs-note">How every device starts. Speak replies here, in the menu under her name on the stage, changes this device until the page reloads.</p>
         </fieldset>
       ) : null}
 
@@ -192,7 +193,7 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
               );
             })}
           </div>
-          <p className="logs-note">The EN/JP switch above a chat still changes that chat.</p>
+          <p className="logs-note">Replies in, in the menu under her name on the stage, changes one chat.</p>
         </fieldset>
       ) : null}
 
@@ -203,6 +204,8 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
       ) : null}
 
       {native ? null : <TalkOverSetting />}
+
+      {native ? null : <ReplyGlassSetting />}
 
       <VoiceFiles
         report={files}
@@ -347,5 +350,40 @@ function VoiceFiles({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Settings › Appearance › Reply box, for this browser (the Mac app has its own slider): how much
+ * of her shows through the glass behind her words and the message box (replyGlass.ts).
+ */
+function ReplyGlassSetting() {
+  const [glass, setGlass] = useState(() => storedGlass() ?? GLASS_DEFAULT);
+  return (
+    <fieldset className="settings-group">
+      <legend className="settings-legend">Reply box</legend>
+      <label className="glass-setting">
+        <span className="glass-setting-label">How much of her shows through behind her words and the message box.</span>
+        <span className="glass-setting-row">
+          <span className="glass-setting-end" aria-hidden="true">Clearer</span>
+          <input
+            type="range"
+            min={GLASS_MIN}
+            max={GLASS_MAX}
+            step={5}
+            value={glass}
+            aria-valuetext={`${glass} percent`}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setGlass(next);
+              storeGlass(next);
+            }}
+          />
+          <span className="glass-setting-end" aria-hidden="true">Solid</span>
+          <output className="glass-setting-value">{glass} %</output>
+        </span>
+      </label>
+      <p className="logs-note">On this device only.</p>
+    </fieldset>
   );
 }

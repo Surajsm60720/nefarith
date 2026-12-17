@@ -18,10 +18,15 @@ import {
   type UndoBatch,
 } from "./chats.ts";
 import type { DeleteOutcome, DeleteRequest, RestoreOutcome } from "./chatActions.ts";
+import type { CastAgent } from "./cast.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { Face } from "./faces.tsx";
+import { Icon } from "./icons.tsx";
 
 type Props = {
   chats: ChatSummary[];
+  /** The five, for the empty state's faces. */
+  cast?: CastAgent[];
   activeId: string | null;
   /** Chats where a reminder went off while another one was open. */
   marked?: ReadonlySet<string>;
@@ -79,6 +84,7 @@ function BinGlyph() {
 /** Past chats: open, start, rename and delete them, one at a time or several at once. */
 export function ChatsPanel({
   chats,
+  cast = [],
   activeId,
   marked,
   busy,
@@ -325,10 +331,12 @@ export function ChatsPanel({
     <div className="chats-panel">
       <div className="chats-start">
         <button ref={newRef} type="button" className="new-chat" onClick={onNew} disabled={busy}>
+          <Icon name="compose" size={16} />
           New chat
         </button>
         {onInvite ? (
           <button type="button" className="invite-everyone" onClick={onInvite} disabled={busy}>
+            <Icon name="people" size={16} />
             Invite everyone
           </button>
         ) : null}
@@ -405,6 +413,20 @@ export function ChatsPanel({
         <p className="chats-error" role="alert">
           {error}
         </p>
+      ) : null}
+
+      {chats.length === 0 && !pending ? (
+        <div className="panel-empty">
+          {cast.length ? (
+            <span className="panel-empty-faces" aria-hidden="true">
+              {cast.map((member) => (
+                <Face key={member.id} agent={member} size={38} />
+              ))}
+            </span>
+          ) : null}
+          <p className="panel-empty-title">No past chats yet</p>
+          <p className="panel-empty-body">Talk to her on the stage. Each chat you start shows up here.</p>
+        </div>
       ) : null}
 
       <ul className="thread-list" aria-label="Past chats" aria-busy={pending || undefined}>
