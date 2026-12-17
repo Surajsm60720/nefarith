@@ -2362,9 +2362,9 @@ export default function App() {
   /** This turn: the owner's latest line and the replies to it. */
   const turnIds = new Set(lastUserIndex >= 0 ? lines.slice(lastUserIndex).map((line) => line.id) : []);
   const answering = streaming || speaking || speechPending || talk.phase === "sending";
-  // A reminder she's saying isn't an answer to their last line: no "You …" above it.
+  // A reminder or a touch line she's saying isn't an answer to their last line: no "You …" above it.
   const heard =
-    lastUser && !sayingReminderId && !visitingShown && (lastLine?.role === "user" || answering)
+    lastUser && !sayingReminderId && !touchSaid && !visitingShown && (lastLine?.role === "user" || answering)
       ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
       : null;
   const nameFor = (id: string) => displayNameFor(manifest, id);
