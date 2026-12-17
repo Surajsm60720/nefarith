@@ -89,6 +89,7 @@ import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHost
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 import { bootThread, isUnreachable, keepTrying } from "./retry.ts";
 import { createCompositionGuard, draftKeyAction } from "./composerKeys.ts";
+import { isToolStep, replyWords, thinksOnSentence } from "./stageSteps.ts";
 
 type Role = "user" | "assistant";
 
@@ -200,8 +201,17 @@ export default function App() {
   const [health, setHealth] = useState("Checking…");
   const [healthOk, setHealthOk] = useState(false);
   const [streaming, setStreaming] = useState(false);
-  /** What she's doing while she answers (the hub's `status`: "Thinking…", "Checking your calendar…"), until her words start. */
-  const [replyStatus, setReplyStatus] = useState<{ agentId: string; label: string } | null>(null);
+  /**
+   * Her connector step while it runs (the hub's `status` for a connector, MCP server or look:
+   * "Checking your calendar…"), until her next words stream in. Never her plain "Thinking…" or her
+   * own quick tools (stageSteps.ts `isToolStep`): a plain reply shows no steps.
+   */
+  const [replyStatus, setReplyStatus] = useState<{ agentId: string; label: string; labelJa: string | null } | null>(null);
+  /**
+   * This turn's reply has started (her words streaming, or done). Stays on through the pauses between
+   * her sentences, so the stage never flips back to waiting; off from a send until her first words.
+   */
+  const [replied, setReplied] = useState(true);
   const streamingRef = useRef(false);
   streamingRef.current = streaming;
   const [speaking, setSpeaking] = useState(false);
@@ -808,6 +818,9 @@ export default function App() {
     let outcome: "replied" | "silence" = "replied";
     /** The newest line on screen from this turn, for memory notices to sit under. */
     let lastLineId: string | null = null;
+    /** A connector step is up: her next words take its place. */
+    let stepUp = false;
+    let wordsStarted = false;
     /** Everything this turn saved or asked, read out together. */
     let turnNotices: MemoryNotice[] = [];
     const noteMemory = (payload: unknown, agentId: string | null) => {
@@ -882,6 +895,14 @@ export default function App() {
           const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
           if (eventName === "delta") {
             raw += payload.text || "";
+            if (stepUp) {
+              stepUp = false;
+              setReplyStatus(null);
+            }
+            if (!wordsStarted && raw) {
+              wordsStarted = true;
+              setReplied(true);
+            }
             if (!liveFrame) liveFrame = requestAnimationFrame(showLive);
             continue;
           }
@@ -911,8 +932,12 @@ export default function App() {
               setMessages((current) => current.map((message) => (message.id === looked && message.role === "user" ? { ...message, look: kind } : message)));
             }
           } else if (eventName === "status") {
-            const step = payload as unknown as { agentId?: unknown; label?: unknown };
-            if (typeof step.agentId === "string" && typeof step.label === "string") setReplyStatus({ agentId: step.agentId, label: step.label });
+            // Only a connector, MCP server or look shows as a step; "Thinking…" and her quick tools stay quiet.
+            const step = payload as unknown as { agentId?: unknown; label?: unknown; labelJa?: unknown; tool?: unknown };
+            if (isToolStep(step.tool) && typeof step.agentId === "string" && typeof step.label === "string") {
+              stepUp = true;
+              setReplyStatus({ agentId: step.agentId, label: step.label, labelJa: typeof step.labelJa === "string" ? step.labelJa : null });
+            }
           } else if (eventName === "round") {
             // At the roundtable: who answers this message, in order (an invite mid-round adds one).
             const order = (payload as unknown as { speakers?: unknown }).speakers;
@@ -955,7 +980,8 @@ export default function App() {
             }
           } else if (eventName === "sentence") {
             liveSentences = [...liveSentences, payload];
-            if (stageAgentRef.current === liveAgentId) {
+            // Her face waits for the next sentence's voice, but never drops out of speaking mid-reply.
+            if (stageAgentRef.current === liveAgentId && thinksOnSentence(presenceMode.current)) {
               showPresence({
                 state: "thinking",
                 emotion: payload.emotion || "default",
@@ -966,6 +992,8 @@ export default function App() {
           } else if (eventName === "done") {
             setLooking(null);
             setReplyStatus(null);
+            stepUp = false;
+            setReplied(true);
             const sentences = readSentences(payload);
             setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
             lastAssistantId.current = payload.id;
@@ -1030,6 +1058,7 @@ export default function App() {
       void unlockAudio().catch(() => undefined);
     }
     setStreaming(true);
+    setReplied(false);
     // A new round at the table starts clean.
     setRound(null);
     // Typing here makes this the speaker (the hub records it with the message).
@@ -1056,6 +1085,8 @@ export default function App() {
       await showTurnError(error, activeId);
     } finally {
       setStreaming(false);
+      // A turn that failed or was called off before her words: nothing holds the line back.
+      setReplied(true);
       promptRef.current?.focus();
     }
   }
@@ -1124,6 +1155,7 @@ export default function App() {
           heard();
           spoke = true;
           setStreaming(true);
+          setReplied(false);
           showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
         },
       });
@@ -1135,6 +1167,8 @@ export default function App() {
       return spoke ? "turn-failed" : { reason: "failed", message: error instanceof Error ? error.message : String(error) };
     } finally {
       setStreaming(false);
+      // A turn that failed or was called off before her words: nothing holds the line back.
+      setReplied(true);
     }
   }
 
@@ -2214,8 +2248,12 @@ export default function App() {
   const liveLine = lines.find((message) => message.id === "live");
   const lastLine = lines.at(-1);
   const thinkingAgent = streaming && !liveLine ? activeAgent : null;
-  /** Her status words, for the one whose reply is coming (replaced by her words once they start). */
-  const workingFor = (id: string | null | undefined) => (streaming && !liveLine && replyStatus && replyStatus.agentId === id ? replyStatus.label : null);
+  /** Her connector step, for the one whose reply is coming, while it runs (her next words replace it). */
+  const workingFor = (id: string | null | undefined) =>
+    streaming && replyStatus && replyStatus.agentId === id
+      ? // In Japanese when you asked in Japanese.
+        (lastUser && isMostlyJapanese(lastUser.content) && replyStatus.labelJa) || replyStatus.label
+      : null;
   const micLive = talk.phase === "listening" || talk.phase === "opening";
   /** The camera button by the composer: in the Mac app with the camera switch on, or while it's on (so it can be turned off). */
   const cameraButton = showCameraButton(nativePlatform(), cameraSwitch) || (cameraOn && nativePlatform() === "macos");
@@ -2250,7 +2288,8 @@ export default function App() {
     const fromStage = stageLine?.content ?? "";
     // The reply streaming in belongs to whoever writes it: not shown under someone else still speaking.
     const live = liveLine && (!stageAgent || !liveLine.agent_id || liveLine.agent_id === stageAgent.id) ? liveLine.content : "";
-    const text = live || (presence.state === "idle" ? fromStage : "");
+    // Once her reply has started this turn, it stays up between her sentences (stageSteps.ts).
+    const text = replyWords({ live, last: fromStage, idle: presence.state === "idle", replied });
     if (text.length <= 260) return text;
     const cut = text.slice(-260);
     const start = cut.search(/[.!?。！？]\s/);
@@ -2587,7 +2626,8 @@ export default function App() {
           phase={nativePhase}
           level={() => Number(micRef.current?.style.getPropertyValue("--mic-level")) || 0}
           caption={shownLine}
-          working={workingFor(stageAgent?.id)}
+          // Never over a line her voice is saying: the step shows before her voice starts, or with voice off.
+          working={caption ? null : workingFor(stageAgent?.id)}
           announce={Boolean(caption) && !sheetCoversStage}
           gloss={dialogueGloss}
           heard={heard}

@@ -9,6 +9,7 @@ import { postNative } from "./nativeBridge.ts";
 import { GROOVE_BEAT_HZ } from "./motion.ts";
 import { hiddenNote, useStageModel } from "./stageModel.ts";
 import { StageSigil } from "./StageSigil.tsx";
+import { dialogueView } from "./stageSteps.ts";
 import type { StageTouch } from "./stageTouch.ts";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
@@ -54,7 +55,7 @@ type Props = {
   level?: () => number;
   /** The line shown in the dialogue box. */
   caption: string;
-  /** What she's doing before her words start ("Checking your calendar…"): shown in place of the waiting "…". */
+  /** Her connector step while it runs ("Checking your calendar…"): shown in place of her line until her next words. */
   working?: string | null;
   /** Announce the line to screen readers (spoken lines only, not streaming text). */
   announce: boolean;
@@ -156,6 +157,8 @@ export function Stage({
   onGesture,
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
+  // Her step only while a connector runs; a plain turn waits quietly, then her words (stageSteps.ts).
+  const line = dialogueView({ words: caption, step: working ?? null, thinking: state === "thinking", rest: presence.line });
   // "wait" holds the stage empty for the one availability probe; "missing" shows her sigil and a note.
   const figure = figureFor(agent?.id, useLive2DCast());
   // Mac app only: her model can be off (Settings) or hidden while the Mac is busy. Then it isn't
@@ -260,12 +263,12 @@ export function Stage({
             <span>{agent?.displayName ?? "Nefarith"}</span>
           </p>
           <p
-            className={`dialogue-line${state === "thinking" && !caption ? ` waiting${working ? " working" : ""}` : ""}`}
-            lang={isMostlyJapanese(caption) ? "ja" : undefined}
+            className={`dialogue-line${line.mode === "waiting" ? " waiting" : line.mode === "step" ? " waiting working" : ""}`}
+            lang={line.mode === "line" && isMostlyJapanese(line.text) ? "ja" : undefined}
           >
-            {caption || (state === "thinking" ? working || "…" : presence.line)}
+            {line.text}
           </p>
-          {gloss && caption ? (
+          {gloss && caption && line.mode === "line" ? (
             <p className="dialogue-gloss" lang="en">
               <span className="sr-only">In English: </span>
               {gloss}
