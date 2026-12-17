@@ -1456,9 +1456,8 @@ html[data-native="macos"] .topbar {
   z-index: 2;
   min-width: 0;
   width: 100%;
-  /* Centred in the room the open panels leave (--front-l, --front-r; chrome.css). */
+  /* Centred in the window; open panels sit above it (chrome.css). */
   padding: 0 calc(22px + var(--front-r)) 0 calc(22px + var(--front-l));
-  transition: padding 300ms var(--ease-out);
 }
 
 .dock > * {

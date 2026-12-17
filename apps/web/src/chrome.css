@@ -7,9 +7,8 @@
  *   Chats and Library, floating beside her         z 3
  *   her reply pill and the message box (the dock)  z 2 (the pill is in the stage, under the panels)
  *   her (the canvas runs under the top bar and the dock), the sky
- * Opening Chats or Library never resizes the stage, so she never moves; her reply and the message
- * box re-centre in the room the panels leave (--front-l, --front-r), and the panels sit above them
- * when the window is too narrow for both.
+ * Opening Chats or Library never moves anything on the stage: she, her reply, the message box and
+ * the name chip stay where they are, and the panels sit above them.
  */
 
 .house {
@@ -18,9 +17,9 @@
   /* What each open panel takes from the left and right of the room. */
   --free-l: 0px;
   --free-r: 0px;
-  /* Where her reply and the message box sit: out of the panels' way while at least 420 px stays free. */
-  --front-l: clamp(0px, calc(100vw - var(--free-r) - 420px), var(--free-l));
-  --front-r: clamp(0px, calc(100vw - var(--free-l) - 420px), var(--free-r));
+  /* Her reply and the message box never move for a panel: the panels sit above them. */
+  --front-l: 0px;
+  --front-r: 0px;
 }
 
 .house.menu-open {
@@ -34,7 +33,6 @@
 .stage-front {
   left: var(--front-l);
   right: var(--front-r);
-  transition: left 300ms var(--ease-out), right 300ms var(--ease-out);
 }
 
 /* ---------- Glass on the night: chips, round buttons, the switcher ---------- */
@@ -182,8 +180,7 @@
   position: absolute;
   z-index: 4;
   top: var(--bar-h);
-  left: calc(16px + var(--safe-left) + var(--free-l));
-  transition: left 300ms var(--ease-out);
+  left: calc(16px + var(--safe-left));
 }
 
 .name-chip-wrap {
