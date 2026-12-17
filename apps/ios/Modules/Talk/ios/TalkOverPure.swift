@@ -16,7 +16,12 @@ import Foundation
 ///   `− 20 dB` (held over a window around the frame, since the echo arrives late). Her level is
 ///   measured after her volume, so while she's ducked the bar drops with her;
 /// - 300 ms of speech (gaps up to 150 ms bridged) ducks her to 40%;
-/// - once ducked, 450 ms of speech within the last second (gaps up to 300 ms bridged) cuts her off;
+/// - once ducked, 600 ms of voiced frames within the last 1.2 s (gaps not counted) holds her: she
+///   goes silent (muted, still running) while the mic is checked without her voice in the room;
+/// - held, the first 200 ms don't count (her echo dies away), then 150 ms of speech within the next
+///   400 ms cuts her off. Without it the sound was her own echo (17 Dec: her "Honestly?" came back
+///   through the speaker and was sent as the owner's turn): she comes back at full and the bar
+///   goes up 6 dB for the rest of the reply (twice at most);
 /// - 500 ms of quiet while ducked brings her back to full.
 struct TalkOverDetector: Equatable, Sendable {
     struct Tuning: Equatable, Sendable {
@@ -25,16 +30,27 @@ struct TalkOverDetector: Equatable, Sendable {
         var overPlaybackDb: Float? = -20
         var bridgeMs: Double = 150
         var duckMs: Double = 300
-        /// Speech needed within the last `cutWindowMs`, once ducked, to cut her off.
-        var cutSpeechMs: Double = 450
-        var cutWindowMs: Double = 1000
-        var cutBridgeMs: Double = 300
+        /// Voiced frames needed within the last `cutWindowMs`, once ducked, to hold her.
+        var holdVoicedMs: Double = 600
+        var cutWindowMs: Double = 1200
+        /// Held: how long her echo takes to die away (output latency, the mute's ramp, the room).
+        var confirmSkipMs: Double = 200
+        /// Held: speech needed within `confirmMs` after the skip to cut her off.
+        var confirmVoicedMs: Double = 150
+        var confirmMs: Double = 400
+        /// Each false hold raises the bar by this much (both tests), at most `maxRaises` times.
+        var raiseDb: Float = 6
+        var maxRaises = 2
         var restoreMs: Double = 500
+        /// A bar no frame passes under, whatever the floor (nil: none).
+        var minDb: Float?
         var floorFrames = 200
         var floorQuantile = 0.3
     }
 
-    enum Event: Equatable, Sendable { case duck, cut, restore }
+    /// `hold`: mute her now and check; `cut`: they're really talking; `resume`: it was her echo
+    /// (or a short sound), back to full.
+    enum Event: Equatable, Sendable { case duck, hold, cut, resume, restore }
 
     static let sampleRate = 16_000
     static let frameMs: Double = 10
@@ -50,6 +66,11 @@ struct TalkOverDetector: Equatable, Sendable {
     private var gapMs: Double = 0
     private var quietMs: Double = 0
     private(set) var ducked = false
+    private(set) var holding = false
+    private var heldMs: Double = 0
+    private var heldVoicedMs: Double = 0
+    /// False holds so far in this reply: each raises the bar.
+    private(set) var raises = 0
     private(set) var cut = false
     /// How long since they started talking, from the start of the run that ducked her: what to keep
     /// of the mic when they cut her off.
@@ -70,28 +91,15 @@ struct TalkOverDetector: Equatable, Sendable {
     /// Whether a frame counts as the owner speaking, with the floor as it was before it.
     func isSpeech(micDb: Float, playbackDb: Float) -> Bool {
         guard micDb > -100 else { return false }
-        var threshold = floorDb + tuning.floorOverDb
-        if let over = tuning.overPlaybackDb { threshold = max(threshold, playbackDb + over) }
+        let raised = Float(raises) * tuning.raiseDb
+        var threshold = floorDb + tuning.floorOverDb + raised
+        if let min = tuning.minDb { threshold = max(threshold, min) }
+        if let over = tuning.overPlaybackDb { threshold = max(threshold, playbackDb + over + raised) }
         return micDb > threshold
     }
 
-    /// Speech in the last second, with gaps up to `cutBridgeMs` between speech frames counted in.
-    var recentSpeechMs: Double {
-        let maxGap = Int(tuning.cutBridgeMs / Self.frameMs)
-        var total = 0, gap = 0
-        var seen = false
-        for speech in recent {
-            if speech {
-                if seen, gap <= maxGap { total += gap }
-                total += 1
-                gap = 0
-                seen = true
-            } else if seen {
-                gap += 1
-            }
-        }
-        return Double(total) * Self.frameMs
-    }
+    /// Voiced frames in the last `cutWindowMs` (gaps not counted).
+    var recentVoicedMs: Double { Double(recent.lazy.filter { $0 }.count) * Self.frameMs }
 
     /// One 10 ms frame. Returns what to do to her playback, if anything changes.
     mutating func push(micDb: Float, playbackDb: Float) -> Event? {
@@ -121,6 +129,25 @@ struct TalkOverDetector: Equatable, Sendable {
                 }
             }
         }
+        if holding {
+            heldMs += ms
+            spokenMs += ms
+            if heldMs > tuning.confirmSkipMs, speech { heldVoicedMs += ms }
+            if heldVoicedMs >= tuning.confirmVoicedMs {
+                cut = true
+                return .cut
+            }
+            guard heldMs >= tuning.confirmSkipMs + tuning.confirmMs else { return nil }
+            // Silent without her: it was her echo. Start over, with a higher bar.
+            holding = false
+            ducked = false
+            raises = min(tuning.maxRaises, raises + 1)
+            recent.removeAll(keepingCapacity: true)
+            runMs = 0
+            gapMs = 0
+            spokenMs = 0
+            return .resume
+        }
         if !ducked {
             guard runMs >= tuning.duckMs else { return nil }
             ducked = true
@@ -128,9 +155,11 @@ struct TalkOverDetector: Equatable, Sendable {
             return .duck
         }
         spokenMs += ms
-        if recentSpeechMs >= tuning.cutSpeechMs {
-            cut = true
-            return .cut
+        if recentVoicedMs >= tuning.holdVoicedMs {
+            holding = true
+            heldMs = 0
+            heldVoicedMs = 0
+            return .hold
         }
         if quietMs > tuning.restoreMs {
             ducked = false
@@ -364,4 +393,93 @@ enum TouchTurn: Equatable {
 
     /// A touch that waited behind another is said only this soon after it (seconds): later, her face answered it.
     static let queueMaxAge: Double = 8
+}
+
+// MARK: - Going on after the turn was sent
+
+/// End of speech is 800 ms of quiet (TalkCore `VoiceActivity`, the same as the Mac and the web
+/// page): a longer pause mid-thought sends what was said so far. While that turn is on its way and
+/// before her voice starts, the talk-over mic stays open; if the owner goes on talking within
+/// `windowMs` of the send, the turn is called off and their words continue it, as one turn. Nothing
+/// is added to a normal end of turn: the send isn't delayed, it's taken back when they go on.
+struct TurnResume: Equatable, Sendable {
+    /// How long after the send (itself 800 ms after their last word) going on still continues the turn.
+    static let windowMs: Double = 4_000
+
+    /// The same test as ducking her (300 ms of speech over the floor), her level left out: she isn't
+    /// speaking. Over −45 dBFS at least, like end of speech's own bar (TalkCore `VoiceActivity`, 0.012).
+    private var detector: TalkOverDetector = {
+        var tuning = TalkOverDetector.tuning(herLevelCounts: false)
+        tuning.minDb = -45
+        return TalkOverDetector(tuning: tuning)
+    }()
+    private(set) var elapsedMs: Double = 0
+    private(set) var resumed = false
+
+    init() {}
+
+    /// How long they've been talking again, when `push` said they went on.
+    var spokenMs: Double { detector.spokenMs }
+
+    /// One 10 ms frame of the mic after the send. True once (they went on, within the window).
+    mutating func push(micDb: Float) -> Bool {
+        guard !resumed else { return false }
+        elapsedMs += TalkOverDetector.frameMs
+        // Digital silence (voice processing's mutes, a test file's quiet) is the quietest room, so
+        // the floor isn't learned from speech alone.
+        guard detector.push(micDb: max(micDb, -95), playbackDb: -120) == .duck else { return false }
+        // The run that got this far started within the window.
+        guard elapsedMs - detector.runMs <= Self.windowMs else { return false }
+        resumed = true
+        return true
+    }
+
+    /// Past the window with nothing begun: nothing more to watch.
+    var expired: Bool { !resumed && elapsedMs > Self.windowMs && detector.runMs == 0 }
+
+    /// Whether going on can still take the turn back: it's on its way (sending or thinking), and
+    /// none of her voice has sounded (once she speaks, talking is talking over her).
+    static func allowed(phase: String, herVoiceStarted: Bool, touchVoicing: Bool) -> Bool {
+        (phase == "sending" || phase == "thinking") && !herVoiceStarted && !touchVoicing
+    }
+
+    /// What the continued turn starts with. The hub hadn't transcribed the first part yet (no `heard`):
+    /// calling the turn off drops it there (listen.ts, "page hung up"), so its audio goes again, joined.
+    /// It had: the first part is in the chat already, and only the rest is sent.
+    static func carried(previous: [Int16], heardByHub: Bool) -> [Int16] {
+        heardByHub ? [] : previous
+    }
+}
+
+// MARK: - A fragment after cutting her off
+
+/// What was said after talking over her, as the phone's live words heard it. A word of filler
+/// ("honestly", "so", "um") or a few of her own words coming back through the speaker isn't a turn
+/// of its own: the phone listens on for the rest (`waitMs`), and sends nothing if no more comes.
+enum TurnFragment {
+    /// How long to wait for the rest after a filler fragment.
+    static let waitMs: Double = 4_000
+
+    static let fillers: Set<String> = [
+        "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "eh", "hm", "hmm", "mm", "mhm", "oh",
+        "so", "honestly", "like", "well", "actually", "basically", "anyway", "literally",
+    ]
+
+    /// Lowercased words, punctuation dropped.
+    static func words(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'")).inverted)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'")) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// True when `text` (live words, non-empty) is only filler, or at most three words all from what she
+    /// was saying (`herText`): hold it back. Empty text (no live words on this phone) is never held.
+    static func holdBack(_ text: String, herText: String) -> Bool {
+        let said = words(text)
+        guard !said.isEmpty else { return false }
+        if said.allSatisfy(fillers.contains) { return true }
+        let hers = Set(words(herText))
+        return said.count <= 3 && said.allSatisfy { hers.contains($0) || fillers.contains($0) }
+    }
 }

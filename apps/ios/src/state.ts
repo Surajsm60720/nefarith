@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { MMKV } from 'nitro-mmkv'
 import { checkConnection, currentHub, hubJson, type Connection } from './hub'
 import { stageAgentFor } from './components/stage/stageHold'
+import { isToolStep } from './components/stage/stageText'
 import { onHubEvent } from './sync'
 import { talk } from './talk'
 import { isJapanese } from './typeScale'
@@ -30,8 +31,11 @@ export type Timing = { heard?: number; firstSentence?: number; firstAudio?: numb
 /** Her whole reply, as it streams in and once it's done (`messageId` then), with its English under Japanese. */
 export type Reply = { text: string; messageId: string | null; agentId: string | null; gloss: string | null }
 
-/** What she's doing before her reply starts: the hub's `status` event ("Checking your calendar…"). */
-export type WorkStatus = { agentId: string | null; label: string; labelJa: string | null; step: number; total: number | null }
+/**
+ * A connector step before her reply starts: the hub's `status` event for a tool ("Checking your
+ * calendar…", `tool` "connector:googlecalendar"). Her plain "Thinking…" is never kept here.
+ */
+export type WorkStatus = { agentId: string | null; label: string; labelJa: string | null; step: number; total: number | null; tool: string }
 
 export type Voice = {
   phase: Phase
@@ -53,8 +57,14 @@ export type Voice = {
   timing: Timing | null
   /** Her latest reply (this turn's as it streams, else the last one in the chat). */
   reply: Reply | null
-  /** Her working step, from your words arriving until her reply starts. */
+  /** Her connector step (see isToolStep) while it runs, until her next words; null for a plain reply. */
   status: WorkStatus | null
+  /**
+   * Her reply has started this turn (words streaming, or her voice). Stays on through the pauses
+   * between her sentences, when the phase goes back to thinking while the next clip is made, so
+   * the Stage never flips back to waiting. Cleared when you next talk or send.
+   */
+  replied: boolean
   /** What you're saying, recognised on the phone while it listens (a preview; `heard` is the real one). */
   liveWords: string
 }
@@ -107,6 +117,7 @@ const idleVoice: Voice = {
   timing: null,
   reply: null,
   status: null,
+  replied: false,
   liveWords: '',
 }
 
@@ -203,7 +214,7 @@ talk.addOnEventListener((name, data) => {
       if (phase === 'idle' || phase === 'listening') voiceOver()
       if (phase === 'listening') {
         streaming = ''
-        setVoice({ phase, heard: '', caption: '', conversing: true, touch: false, status: null, liveWords: '' })
+        setVoice({ phase, heard: '', caption: '', conversing: true, touch: false, status: null, replied: false, liveWords: '' })
       } else {
         // `touch` only lives while a touch line is speaking; any other phase ends it, so it can't
         // linger into a reply.
@@ -214,15 +225,17 @@ talk.addOnEventListener((name, data) => {
     case 'heard':
       // A new turn: what streams next is her answer to this.
       streaming = ''
-      setVoice({ heard: String(payload.text ?? '') })
+      setVoice({ heard: String(payload.text ?? ''), status: null, replied: false })
       break
     case 'liveWords':
       if (state.voice.phase === 'listening' || payload.final) setVoice({ liveWords: String(payload.text ?? '') })
       break
     case 'status': {
       const agentId = payload.agentId ? String(payload.agentId) : null
-      // Only before her reply starts, and only hers while someone else is still on stage.
-      if (!onStageNow(agentId) || (state.voice.reply?.messageId === null && streaming.length > 0)) break
+      // Only connector steps, never her "Thinking…", and only hers while someone else is still on
+      // stage. A step can come after her first words ("Checking your calendar now."): it shows
+      // until her next words stream in (delta clears it).
+      if (!isToolStep(payload.tool) || !onStageNow(agentId)) break
       setVoice({
         status: {
           agentId,
@@ -230,13 +243,14 @@ talk.addOnEventListener((name, data) => {
           labelJa: typeof payload.labelJa === 'string' ? payload.labelJa : null,
           step: typeof payload.step === 'number' ? payload.step : 1,
           total: typeof payload.total === 'number' ? payload.total : null,
+          tool: String(payload.tool),
         },
       })
       break
     }
     case 'user':
       streaming = ''
-      if (typeof payload.content === 'string') setVoice({ heard: payload.content })
+      if (typeof payload.content === 'string') setVoice({ heard: payload.content, status: null, replied: false })
       break
     case 'agent': {
       const id = String(payload.id ?? '')
@@ -261,7 +275,7 @@ talk.addOnEventListener((name, data) => {
       // and never under someone else still on stage.
       streaming += String(payload.text ?? '')
       if (onStageNow(writing)) {
-        setVoice({ reply: { text: streaming, messageId: null, agentId: writing, gloss: null }, status: null, ...(state.voice.phase !== 'speaking' ? { caption: streaming } : {}) })
+        setVoice({ reply: { text: streaming, messageId: null, agentId: writing, gloss: null }, status: null, replied: true, ...(state.voice.phase !== 'speaking' ? { caption: streaming } : {}) })
       }
       break
     case 'clip': {
@@ -274,7 +288,7 @@ talk.addOnEventListener((name, data) => {
         setVoice({ caption: '', touch: true, emotion: 'default', ...(id ? { agentId: id } : {}) })
         break
       }
-      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default'), touch: false, ...(id ? { agentId: id } : {}) })
+      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default'), touch: false, replied: true, ...(id ? { agentId: id } : {}) })
       break
     }
     case 'done': {
@@ -283,7 +297,7 @@ talk.addOnEventListener((name, data) => {
       const author = typeof payload.agent_id === 'string' ? payload.agent_id : writing
       if (onStageNow(author) && typeof payload.content === 'string') {
         const messageId = typeof payload.id === 'string' ? payload.id : null
-        setVoice({ reply: { text: payload.content, messageId, agentId: author, gloss: null }, status: null, ...(state.voice.phase !== 'speaking' ? { caption: payload.content } : {}) })
+        setVoice({ reply: { text: payload.content, messageId, agentId: author, gloss: null }, status: null, replied: true, ...(state.voice.phase !== 'speaking' ? { caption: payload.content } : {}) })
         if (messageId) void glossFor(messageId, payload.content)
       }
       // She set a reminder this turn: a light confirmation, as when you save something.

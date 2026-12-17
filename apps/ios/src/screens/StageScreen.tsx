@@ -7,7 +7,7 @@ import { OverlayBoundary } from '../components/stage/OverlayBoundary'
 import { ReplyPill } from '../components/stage/ReplyPill'
 import { Talking } from '../components/stage/Talking'
 import { Working } from '../components/stage/Working'
-import { timeOfDay } from '../components/stage/stageText'
+import { stageCard, timeOfDay } from '../components/stage/stageText'
 import { activityFor, useAudioRoute, useListenSeconds, useOpeningMoment, useStageMood, useTap } from '../components/stage/stageBits'
 import { haptic } from '../native'
 import { agentFor, dismissNotice, startTalking, stopTalking, summon, unlink, useApp } from '../state'
@@ -20,7 +20,9 @@ import { night, space } from '../theme'
  * opens, then the AirPods mark only while headphones are in (else nothing), and Listening with a
  * timer while you talk. At the bottom, over the tab bar: her words with the talk button (a pill,
  * or a card with More for a longer reply); while you talk, a card with your words, your voice and
- * Stop; when you stop, a card with her step and progress until she answers.
+ * Stop; when you stop, her pill with your words and three quiet dots until she answers. Only a
+ * turn that uses a connector (her calendar, LifeOS, Grafana…) shows the card with her step and
+ * progress instead, from the moment the hub names that step.
  *
  * She can be touched (a tap, a rub on her head, a drag): the stage page handles that itself, so
  * nothing here may sit over her and catch the touch. Only the chips at the top and the card at
@@ -85,10 +87,13 @@ export function StageScreen() {
   const stageDown = stageStatus === 'unreachable' || stageStatus === 'error' || stageStatus === 'unauthorized'
   const listening = voice.phase === 'listening'
   const listenSeconds = useListenSeconds(listening)
-  // Before her reply starts: what she's doing, and what you said.
   const reply = voice.reply && (!voice.reply.agentId || voice.reply.agentId === activeId) ? voice.reply : null
-  const replyStarted = Boolean(voice.reply && voice.reply.messageId === null && voice.reply.text)
-  const working = (voice.phase === 'sending' || voice.phase === 'thinking') && !replyStarted ? { status: voice.status, heard: voice.heard || voice.liveWords } : null
+  // After you stop and before her reply starts. Once it has started this turn (`replied`), the
+  // pauses between her sentences (thinking while the next clip is made) keep her reply up.
+  // Her steps only while a connector step runs; a plain reply just waits, then answers.
+  const card = stageCard(voice.phase, voice.replied, Boolean(voice.status))
+  const waiting = card === 'waiting'
+  const heard = voice.heard || voice.liveWords
   // Her touch line, while she says it or, with no voice, while it's up to read; never over a reply.
   const touched = (voice.phase === 'idle' || (voice.phase === 'speaking' && voice.touch)) && touchLine && touchLine.agentId === activeId ? touchLine : null
   const text = touched?.line ?? (reply?.text || (voice.phase === 'speaking' ? voice.caption : '')) ?? ''
@@ -99,7 +104,19 @@ export function StageScreen() {
   // Her open reply stops below her face: about the bottom 55% of the screen, less the tab bar gap.
   const openMax = height > 0 ? Math.round(height * 0.55) - bottom : 470
 
-  const pill = <ReplyPill agent={agent} text={text} gloss={gloss} busy={busy} disabled={!ready} openMax={openMax} onTalk={() => void talkNow()} onStop={listening ? () => talk.finishListening() : stopTalking} />
+  const pill = (
+    <ReplyPill
+      agent={agent}
+      text={waiting ? '' : text}
+      gloss={waiting ? null : gloss}
+      waiting={waiting ? { heard } : null}
+      busy={busy}
+      disabled={!ready}
+      openMax={openMax}
+      onTalk={() => void talkNow()}
+      onStop={listening ? () => talk.finishListening() : stopTalking}
+    />
+  )
 
   return (
     <View ref={root} layout={{ flex: 1 }} style={{ background: night.sky }}>
@@ -146,8 +163,8 @@ export function StageScreen() {
         <OverlayBoundary name="card" resetKey={voice.phase} fallback={<OverlayBoundary name="pill" resetKey={voice.phase}>{pill}</OverlayBoundary>}>
           {listening ? (
             <Talking words={voice.liveWords} glow={agent.glow} onStop={() => talk.finishListening()} />
-          ) : working ? (
-            <Working status={working.status} heard={working.heard} glow={agent.glow} onStop={stopTalking} />
+          ) : card === 'working' ? (
+            <Working status={voice.status} heard={heard} glow={agent.glow} onStop={stopTalking} />
           ) : (
             pill
           )}

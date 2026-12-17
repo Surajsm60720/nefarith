@@ -9,7 +9,8 @@ import { symbol, useTap } from './stageBits'
 import { capsuleParts, workProgress } from './stageText'
 
 /**
- * After you stop and before her reply starts: a glass card with her step in a capsule on top
+ * After you stop and before her reply starts, only on a turn that uses a connector (a plain reply
+ * waits in her pill instead; see stageCard): a glass card with her step in a capsule on top
  * ("1 of 2 · Checking your calendar", or Thinking), a thin bar for how far along she is, what
  * you said, and the steps: heard you (done), what she's doing now, then replying. Stop ends it.
  */

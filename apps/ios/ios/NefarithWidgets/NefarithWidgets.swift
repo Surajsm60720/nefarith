@@ -32,8 +32,9 @@ struct TalkControl: ControlWidget {
 
 /// Final 3 Live Activity and Dynamic Island. While you talk (Final 2): her mark, what you're
 /// saying as you say it, a timer and Stop, over the three-ribbon wave (R1-A) drawn from the mic
-/// levels the app pushes about once a second. Once you stop: her steps (Thinking → the tool the
-/// hub named → Replying), then her reply in the same card and island.
+/// levels the app pushes about once a second. Once you stop, a plain turn stays quiet: Thinking
+/// under her name with what you said, then her reply. Only a turn that uses a connector shows her
+/// steps (Thinking → the connector step the hub named → Replying) with her reply over them.
 ///
 /// Her face is the small copy the app keeps in the App Group (`IslandFace`, `IslandFaces` in the
 /// app), on her colour disc; the disc alone until there is one.
@@ -115,6 +116,8 @@ struct TalkLiveActivity: Widget {
                                 Words(state: state)
                                     .font(.system(size: 17))
                                     .lineLimit(2)
+                                    // As with the steps: without it her reply stops at one line.
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 if isActive(state) { StopButton(size: 36) }
                             }
@@ -178,8 +181,8 @@ private struct IslandSubtitle: View {
     }
 }
 
-/// Compact trailing: the wave while listening and speaking (Final 2), her steps as dots while she
-/// works, a slashed mic when a press couldn't get the mic. Nothing where the island is limited in
+/// Compact trailing: the wave while listening, thinking and speaking (Final 2), her steps as dots
+/// while a connector step runs, a slashed mic when a press couldn't get the mic. Nothing where the island is limited in
 /// width (iOS 27, landscape): the system then hides this side and her mark fits the 28-pt circle.
 private struct CompactTrailing: View {
     let state: TalkActivityAttributes.ContentState
@@ -429,6 +432,9 @@ private struct Words: View {
             } else {
                 Text(text)
             }
+        } else if state.phase == "thinking" || state.phase == "sending" {
+            // What you said, quieter, while she gets ready to answer.
+            Text(text).foregroundStyle(.white.opacity(0.6))
         } else {
             Text(text).foregroundStyle(.white.opacity(0.92))
         }

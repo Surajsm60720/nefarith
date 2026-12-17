@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { capsuleParts, clock, liveWordParts, liveWordsView, timeOfDay, workProgress } from './stageText'
+import { capsuleParts, clock, isToolStep, liveWordParts, liveWordsView, stageCard, timeOfDay, workProgress } from './stageText'
 
 describe('timeOfDay', () => {
   it('goes by the clock', () => {
@@ -94,5 +94,46 @@ describe('liveWordsView', () => {
     const view = liveWordsView('Hey can you check')
     expect(view.key).toBe('words')
     if (view.key === 'words') expect(view.words.map((word) => word.settling)).toEqual([false, false, true, true])
+  })
+})
+
+describe('isToolStep', () => {
+  it('counts connectors and looks at your screen', () => {
+    expect(isToolStep('connector:googlecalendar')).toBe(true)
+    expect(isToolStep('connector:lifeos')).toBe(true)
+    expect(isToolStep('connector_invoke')).toBe(true)
+    expect(isToolStep('connector_confirm')).toBe(true)
+    expect(isToolStep('list_connectors')).toBe(true)
+    expect(isToolStep('capture:screen')).toBe(true)
+  })
+  it('keeps her Thinking and her own quick tools quiet', () => {
+    expect(isToolStep(undefined)).toBe(false)
+    expect(isToolStep('')).toBe(false)
+    expect(isToolStep('save_memory')).toBe(false)
+    expect(isToolStep('set_reminder')).toBe(false)
+    expect(isToolStep(42)).toBe(false)
+  })
+})
+
+describe('stageCard', () => {
+  it('waits quietly for a plain reply, and shows steps only with a connector step', () => {
+    expect(stageCard('listening', false, false)).toBe('talking')
+    expect(stageCard('sending', false, false)).toBe('waiting')
+    expect(stageCard('thinking', false, false)).toBe('waiting')
+    expect(stageCard('thinking', false, true)).toBe('working')
+    expect(stageCard('idle', false, false)).toBe('reply')
+  })
+  it('never flips back to waiting once her reply has started', () => {
+    // Her sentences: speaking, then thinking while the next clip is made, then speaking again.
+    const turn = ['speaking', 'thinking', 'sending', 'speaking', 'thinking', 'idle'].map((phase) => stageCard(phase, true, false))
+    expect(turn.every((card) => card === 'reply')).toBe(true)
+  })
+  it('shows a connector step that comes after her first words, until her next words', () => {
+    // "Checking your calendar now." then the calendar read: the step arrives while she speaks.
+    expect(stageCard('speaking', true, true)).toBe('working')
+    expect(stageCard('thinking', true, true)).toBe('working')
+    // Her answer streams in and clears the step.
+    expect(stageCard('speaking', true, false)).toBe('reply')
+    expect(stageCard('idle', true, true)).toBe('reply')
   })
 })

@@ -183,6 +183,9 @@ public enum TalkLauncher {
     private static var pushedAt: CFTimeInterval = 0
     private static var liveText = ""
     private static var listeningSince: Date?
+    /// Her reply has started this turn (a clip played). The engine goes back to thinking between
+    /// her sentences while the next clip is made; the activity stays on her reply through those.
+    private static var replied = false
     nonisolated static let levelCount = 16
 
     /// Mirrors the conversation into the Live Activity: phase changes, live words and levels,
@@ -203,11 +206,14 @@ public enum TalkLauncher {
                     liveText = ""
                     listeningSince = Date()
                     pushedAt = CACurrentMediaTime()
+                    replied = false
                     update(phase: phase, caption: "", status: "")
                 case "sending", "thinking":
+                    // Between her sentences: keep her reply up, never back to Thinking.
+                    guard !replied else { return }
                     levels = []
                     update(phase: "thinking", caption: liveText.isEmpty ? nil : liveText)
-                // The tool step stays: her steps read ✓ Thinking ✓ Checking your calendar ● Replying.
+                // A connector step stays: her steps read ✓ Thinking ✓ Checking your calendar ● Replying.
                 case "speaking": update(phase: phase, caption: nil)
                 default: break
                 }
@@ -224,8 +230,12 @@ public enum TalkLauncher {
                 // Shown with the next level push, not on its own.
                 liveText = json["text"] as? String ?? ""
             case "heard":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: text) }
+                if !replied, let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: text) }
             case "status":
+                // Only a connector step makes the step line; her "Thinking…" and quick tools don't.
+                // It can follow her first words ("Checking your calendar now."): then she's on it
+                // until her next line plays.
+                guard isToolStep(json["tool"] as? String) else { return }
                 let label = json["label"] as? String ?? ""
                 let japanese = json["labelJa"] as? String ?? ""
                 let shown = LiveWords.locale.identifier.hasPrefix("ja") && !japanese.isEmpty ? japanese : label
@@ -233,7 +243,10 @@ public enum TalkLauncher {
             case "agent":
                 if let agent = json["id"] as? String { remember(agent) }
             case "clip":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text) }
+                if let text = json["text"] as? String, !text.isEmpty {
+                    replied = true
+                    update(phase: "speaking", caption: text)
+                }
             case "notice":
                 if let text = json["text"] as? String { show(trouble: text) }
             case "ended":
@@ -247,6 +260,15 @@ public enum TalkLauncher {
     private static func remember(_ agent: String) {
         lastAgent = agent
         UserDefaults.standard.set(agent, forKey: "nef.activeAgentId")
+    }
+
+    /// A hub `status` worth a step: a connector ("connector:googlecalendar", "connector_invoke"…),
+    /// `list_connectors`, or a look at the screen or camera ("capture:screen"). The hub's
+    /// "Thinking…" has no tool; her own quick tools (save_memory, set_reminder) stay quiet too.
+    /// The same rule as `isToolStep` in src/components/stage/stageText.ts.
+    nonisolated static func isToolStep(_ tool: String?) -> Bool {
+        guard let tool else { return false }
+        return tool.hasPrefix("connector") || tool.hasPrefix("capture:") || tool == "list_connectors"
     }
 
     /// What the activity shows now, kept here: `activity.content` lags the updates in flight.
@@ -305,7 +327,8 @@ public enum TalkLauncher {
     #if DEBUG
     /// `-NefTalkActivityDemo <which>` (debug builds): a Live Activity with made-up content, no
     /// hub, mic or chat needed, for screenshots of each phase. `listening`, `thinking`, `tool`,
-    /// `longtool`, `replying` or `japanese` posts that one state and leaves it up (lock the phone
+    /// `longtool`, `replying` (after a connector step), `plain` (a reply with no connector, no
+    /// steps) or `japanese` posts that one state and leaves it up (lock the phone
     /// or go Home to see it; Stop on it ends it). `YES` steps through listening → thinking →
     /// "Checking your calendar" → replying, about five seconds each, then a turn with no tool,
     /// for as long as iOS keeps the app running in the background (about 30 s after you leave
@@ -339,7 +362,7 @@ public enum TalkLauncher {
                 case "japanese":
                     return .init(phase: "speaking", caption: clamp("金曜の夜は六時から空いてるよ。四時に歯医者があるけど、それまでには終わるはず。木曜に予約のこと、声かけるね。天気も見ておくよ。", to: captionLimit),
                                  agentId: agent, status: "Checking your calendar")
-                case "replying-notool":
+                case "replying-notool", "plain":
                     return .init(phase: "speaking", caption: "It's a quiet week. Nothing on Friday at all, so the evening is yours.", agentId: agent)
                 default:
                     return .init(phase: "speaking", caption: clamp("Friday's free from six. You've got the dentist at four, so you'll be done in time. I'll remind you on Thursday to book the table, and I'll check the weather for you too so you know whether to sit outside.", to: captionLimit),

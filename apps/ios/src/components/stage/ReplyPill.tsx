@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { Image, ScrollView, ScrollViewContent, Text, View, type ViewRef } from 'nitro-ui-renderer'
 import { Face, sfSymbol, useTap } from '../ui'
-import { haptic } from '../../native'
+import { haptic, reduceMotion } from '../../native'
 import type { Agent } from '../../state'
 import { hex, night } from '../../theme'
 import { font, isJapanese } from '../../typeScale'
@@ -13,9 +13,14 @@ import { pairLines } from './replyText'
  * see-through pill with her face. A reply that doesn't fit there becomes a card: her Japanese,
  * the English under it, clamped, with More. More grows the same card upward in place, up to
  * `openMax` tall so her face stays clear; a longer reply scrolls inside it. Less shrinks it back.
+ *
+ * Waiting (you've stopped, her reply hasn't started, no connector step): the same pill with your
+ * words, dim, and three soft dots in her colour under them.
  */
 
 const MOON_DIM = 0xece9f4b8
+/** Your words while she gets ready to answer: quieter than hers. */
+const YOURS = 0xece9f48c
 /** The open card's padding and its More/Less row: what's left of `openMax` is for the words. */
 const OPEN_CHROME = 16 + 14 + 12 + 48
 
@@ -24,6 +29,8 @@ type Props = {
   /** Her words; empty shows just her and the talk button. */
   text: string
   gloss: string | null
+  /** You've stopped and her reply hasn't started: your words and the dots instead of hers. */
+  waiting?: { heard: string } | null
   /** The button is Stop (a conversation is on) instead of the mic. */
   busy: boolean
   disabled: boolean
@@ -36,7 +43,7 @@ type Props = {
 /** The same reply streaming in: it still starts with what was there before. */
 const sameReply = (before: string, now: string) => Boolean(before && now && now.startsWith(before.slice(0, 12)))
 
-export function ReplyPill({ agent, text, gloss, busy, disabled, openMax, onTalk, onStop }: Props) {
+export function ReplyPill({ agent, text, gloss, waiting, busy, disabled, openMax, onTalk, onStop }: Props) {
   const [open, setOpen] = useState(false)
   // Didn't fit the pill: shown as the card from then on (until the next reply).
   const [long, setLong] = useState(false)
@@ -85,8 +92,44 @@ export function ReplyPill({ agent, text, gloss, busy, disabled, openMax, onTalk,
     <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingLeft: 10, paddingRight: 8, minHeight: 56 }}>
       <LiquidGlassView colorScheme="dark" isUserInteractionEnabled={false} style={{ cornerRadius: 30, cornerCurve: 'continuous' }} layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} />
       <Face agent={agent} size={36} />
-      {text ? <PillWords text={text} gloss={gloss} japanese={japanese} onLong={() => setLong(true)} /> : <View layout={{ flex: 1 }} />}
+      {/* Each shape its own key: a Text never changes renderer in place (stageText.ts). */}
+      {waiting ? (
+        <Waiting key="waiting" heard={waiting.heard} glow={agent.glow} name={agent.displayName} />
+      ) : text ? (
+        <PillWords key="words" text={text} gloss={gloss} japanese={japanese} onLong={() => setLong(true)} />
+      ) : (
+        <View key="empty" layout={{ flex: 1 }} />
+      )}
       {button}
+    </View>
+  )
+}
+
+/** Your words (two lines at most) over three dots in her colour that light in turn; still with Reduce Motion. */
+function Waiting({ heard, glow, name }: { heard: string; glow: string; name: string }) {
+  const [still] = useState(reduceMotion)
+  const [lit, setLit] = useState(0)
+  useEffect(() => {
+    if (still) return
+    const timer = setInterval(() => setLit((now) => (now + 1) % 3), 380)
+    return () => clearInterval(timer)
+  }, [still])
+  const line = heard.replace(/\s+/g, ' ').trim()
+  return (
+    <View isUserInteractionEnabled={false} layout={{ flex: 1, gap: 6, justifyContent: 'center' }}>
+      {line ? (
+        <Text {...(isJapanese(line) ? font.japanese : font.body)} color={YOURS} numberOfLines={2} iosRenderer="label">
+          {`“${line}”`}
+        </Text>
+      ) : null}
+      <View layout={{ flexDirection: 'row', gap: 5, height: 8, alignItems: 'center' }}>
+        {[0, 1, 2].map((index) => (
+          <View key={index} layout={{ width: 7, height: 7 }} style={{ background: hex(glow), cornerRadius: 3.5, opacity: still ? 0.7 : index === lit ? 1 : 0.3 }} />
+        ))}
+      </View>
+      <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+        {`${name} is thinking`}
+      </Text>
     </View>
   )
 }

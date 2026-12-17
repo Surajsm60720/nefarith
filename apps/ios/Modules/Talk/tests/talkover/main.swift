@@ -38,14 +38,16 @@ do {
 }
 
 do {
-    // The owner talks over her, louder than her echo: duck at 300 ms, cut at 450 ms of speech.
+    // The owner talks over her, louder than her echo: duck at 300 ms, hold (she goes silent) at
+    // 600 ms of voiced speech, cut once 150 ms more of it is heard without her (after 200 ms skipped).
     var detector = TalkOverDetector()
-    let frames = room + repeated(100, mic: -35, her: -10) + repeated(100, mic: -18, her: -10)
+    let frames = room + repeated(100, mic: -35, her: -10) + repeated(150, mic: -18, her: -10)
     let events = run(&detector, frames)
-    expect(events.count == 2, "duck then cut, got \(events)")
-    expect(events.first?.1 == .duck && events.first?.0 == 200 + 29, "ducks after 300 ms of speech: \(events)")
-    expect(events.last?.1 == .cut && events.last?.0 == 200 + 44, "cuts after 450 ms of speech: \(events)")
-    expect(detector.spokenMs >= 450 && detector.spokenMs <= 460, "spoken since they started: \(detector.spokenMs)")
+    expect(events.map(\.1) == [.duck, .hold, .cut], "duck, hold, cut: \(events)")
+    expect(events.first?.0 == 200 + 29, "ducks after 300 ms of speech: \(events)")
+    expect(events.dropFirst().first?.0 == 200 + 59, "holds after 600 ms of voiced speech: \(events)")
+    expect(events.last?.0 == 200 + 59 + 20 + 15, "cuts 350 ms into the hold (200 skipped, 150 heard): \(events)")
+    expect(detector.spokenMs >= 940 && detector.spokenMs <= 960, "spoken since they started: \(detector.spokenMs)")
 }
 
 do {
@@ -64,13 +66,140 @@ do {
 }
 
 do {
+    // A breath or one short word (450 ms): ducks, but isn't enough to hold or cut her.
+    var detector = TalkOverDetector()
+    let frames = room + repeated(45, mic: -18, her: -10) + repeated(100, mic: -35, her: -10)
+    let events = run(&detector, frames).map(\.1)
+    expect(events == [.duck, .restore], "450 ms of speech: duck and back, no cut: \(events)")
+}
+
+do {
     // Speech in pieces (the canceller suppresses the mic while both talk): 120 ms on, 100 ms off.
     var detector = TalkOverDetector()
     var frames = room
     for _ in 0..<10 { frames += repeated(12, mic: -18, her: -10) + repeated(10, mic: -40, her: -10) }
     let events = run(&detector, frames).map(\.1)
-    expect(events == [.duck, .cut], "pieces with short gaps still cut her off: \(events)")
+    expect(events == [.duck, .hold, .cut], "pieces with short gaps still cut her off: \(events)")
 }
+
+/// 17 Dec, 08:10 (live hub): her reply began "Honestly? I'm not planning anything tonight." and the
+/// phone sent "Honestly." as the owner's turn, cutting her off; her next reply ("Mm. You said
+/// "honestly" like there's something under it.") was cut the same way by "So the on." Her own voice,
+/// back through the speaker: the echo canceller hadn't caught up, so the echo sat above her level − 20 dB.
+/// `echo` is that: the mic following her (−12 dB) at −28 dB while she speaks, nothing else in the room.
+func echo(_ ms: Int, herDb: Float = -12, echoDb: Float = -28, muted: Bool = false) -> [(mic: Float, her: Float)] {
+    // Her words: 150 ms on, 50 ms between, the echo in step with her.
+    (0..<(ms / 10)).map { i in
+        if muted { return (mic: -60, her: -120) }
+        return i % 20 < 15 ? (mic: echoDb, her: herDb) : (mic: -55, her: herDb - 25)
+    }
+}
+
+do {
+    var detector = TalkOverDetector()
+    // The echo passes the frame test (why it was taken for the owner)...
+    expect(detector.isSpeech(micDb: -28, playbackDb: -12), "her echo at −28 dB counts as speech against her −12 dB")
+    // ...and the old rule (450 ms within a second, gaps bridged) would have cut her 450 ms in.
+    var frames = room + echo(1_000)
+    var events = run(&detector, frames)
+    expect(events.map(\.1) == [.duck, .hold], "her echo ducks and holds her, no cut yet: \(events)")
+    // Held, she's silent (muted): her level and her echo go. Nothing in the room: it was her.
+    frames = echo(200, muted: false).map { _ in (mic: -60, her: -120) } + repeated(500, mic: -60, her: -120)
+    events = run(&detector, frames)
+    expect(events.first?.1 == .resume, "no speech without her: she resumes, no cut: \(events)")
+    expect(!detector.cut && detector.raises == 1, "not cut; the bar went up 6 dB")
+    // She goes on ("I'm not planning anything tonight. My peace of mind is fine..."): the same echo now stays under the bar.
+    events = run(&detector, echo(4_000))
+    expect(events.isEmpty, "the rest of her reply plays through: \(events)")
+    expect(!detector.isSpeech(micDb: -28, playbackDb: -12), "with the raised bar her echo is under it")
+}
+
+do {
+    // The same reply, and the owner really does talk over her (louder than the echo, and on
+    // through the hold): she's cut off.
+    var detector = TalkOverDetector()
+    var frames = room + echo(400)
+    frames += repeated(150, mic: -16, her: -12)
+    let events = run(&detector, frames).map(\.1)
+    expect(events == [.duck, .hold, .cut], "a real talk-over still cuts her off: \(events)")
+}
+
+do {
+    // A false hold, then the owner talks over her for real: the raised bar still lets them through.
+    var detector = TalkOverDetector()
+    _ = run(&detector, room + echo(1_000) + repeated(70, mic: -60, her: -120))
+    expect(detector.raises == 1 && !detector.cut, "one false hold")
+    let events = run(&detector, repeated(150, mic: -14, her: -12)).map(\.1)
+    expect(events == [.duck, .hold, .cut], "the owner over her after a false hold: \(events)")
+}
+
+do {
+    // The bar goes up at most twice.
+    var detector = TalkOverDetector()
+    _ = run(&detector, room)
+    for _ in 0..<4 { _ = run(&detector, repeated(62, mic: -10, her: -40) + repeated(70, mic: -60, her: -120)) }
+    expect(detector.raises == 2, "at most two raises: \(detector.raises)")
+}
+
+// A fragment after cutting her off.
+expect(TurnFragment.holdBack("Honestly.", herText: "Honestly? I'm not planning anything tonight."), "fragment: \"Honestly.\" isn't a turn")
+expect(TurnFragment.holdBack("Um", herText: ""), "fragment: um")
+expect(TurnFragment.holdBack("So, um...", herText: ""), "fragment: so, um")
+expect(TurnFragment.holdBack("anything tonight", herText: "Honestly? I'm not planning anything tonight."), "fragment: a few of her own words back")
+expect(!TurnFragment.holdBack("So the on.", herText: "Mm. You said \"honestly\" like there's something under it."), "fragment: not filler by its words (the hold catches that echo)")
+expect(!TurnFragment.holdBack("No, stop.", herText: "Honestly? I'm not planning anything tonight."), "fragment: a real one-word answer goes")
+expect(!TurnFragment.holdBack("Wait, I meant tomorrow", herText: ""), "fragment: real words go")
+expect(!TurnFragment.holdBack("Honestly, I'd rather stay in.", herText: "Honestly?"), "fragment: filler then the rest goes")
+expect(!TurnFragment.holdBack("", herText: "anything"), "fragment: no live words, sent as before")
+expect(TurnFragment.words("I'm  fine, honestly!") == ["i'm", "fine", "honestly"], "fragment words: \(TurnFragment.words("I'm  fine, honestly!"))")
+
+// Going on after the send: "Hey Nef, regarding the afternoon plans," 1.8 s "what were you thinking?"
+// End of speech is called 800 ms into the pause and the first part sent; the rest of the pause (1 s)
+// and then the rest of the sentence come while the turn is on its way.
+do {
+    var watch = TurnResume()
+    var at: Int?
+    let frames = repeated(100, mic: -60, her: -120) + repeated(120, mic: -20, her: -120) + repeated(50, mic: -60, her: -120)
+    for (index, frame) in frames.enumerated() where watch.push(micDb: frame.mic) { at = index }
+    expect(at == 100 + 29, "goes on: 300 ms into the rest of the sentence: \(String(describing: at))")
+    expect(watch.resumed && watch.spokenMs >= 290 && watch.spokenMs <= 310, "spoken so far: \(watch.spokenMs)")
+}
+
+do {
+    // The same after digital silence (voice processing's mutes, a test file's quiet): the floor
+    // isn't learned from the speech alone.
+    var watch = TurnResume()
+    var went = false
+    for frame in repeated(100, mic: -140, her: -120) + repeated(60, mic: -24, her: -120) where watch.push(micDb: frame.mic) { went = true }
+    expect(went, "goes on after digital silence")
+    // Quiet murmur under −45 dBFS doesn't.
+    var murmur = TurnResume()
+    went = false
+    for frame in repeated(100, mic: -140, her: -120) + repeated(60, mic: -50, her: -120) where murmur.push(micDb: frame.mic) { went = true }
+    expect(!went, "a murmur under −45 dBFS isn't going on")
+}
+
+do {
+    // Talking again 5 s after the send is a new turn (her reply has started by then anyway).
+    var watch = TurnResume()
+    var went = false
+    for frame in repeated(500, mic: -60, her: -120) + repeated(100, mic: -20, her: -120) where watch.push(micDb: frame.mic) { went = true }
+    expect(!went && !watch.resumed, "past the window: not the same turn")
+    expect(watch.expired || watch.elapsedMs > TurnResume.windowMs, "past the window")
+    // A cough while she thinks isn't going on.
+    var cough = TurnResume()
+    went = false
+    for frame in repeated(50, mic: -60, her: -120) + repeated(20, mic: -15, her: -120) + repeated(100, mic: -60, her: -120) where cough.push(micDb: frame.mic) { went = true }
+    expect(!went, "a 200 ms cough doesn't take the turn back")
+}
+
+expect(TurnResume.allowed(phase: "sending", herVoiceStarted: false, touchVoicing: false), "resume: while sending")
+expect(TurnResume.allowed(phase: "thinking", herVoiceStarted: false, touchVoicing: false), "resume: while thinking")
+expect(!TurnResume.allowed(phase: "thinking", herVoiceStarted: true, touchVoicing: false), "resume: not once her voice is queued")
+expect(!TurnResume.allowed(phase: "speaking", herVoiceStarted: true, touchVoicing: false), "resume: speaking is talking over her")
+expect(!TurnResume.allowed(phase: "listening", herVoiceStarted: false, touchVoicing: false), "resume: not while listening")
+expect(TurnResume.carried(previous: [1, 2, 3], heardByHub: false) == [1, 2, 3], "resume: unheard first part goes again, joined")
+expect(TurnResume.carried(previous: [1, 2, 3], heardByHub: true).isEmpty, "resume: heard first part stays in the chat, only the rest goes")
 
 do {
     // Short sounds far apart (200 ms, then 600 ms quiet) neither duck nor cut.

@@ -1,8 +1,9 @@
 import Foundation
 
 /// Where her turn is once you stop talking, for the Live Activity's step line:
-/// Thinking → {the tool step the hub named} → Replying. There's no Listening step, and the tool
-/// step is there only when the hub sent a status label for this turn. Plain Foundation, so it
+/// Thinking → {the connector step the hub named} → Replying. There's no Listening step, and
+/// there are no steps at all for a plain reply: the line shows only on a turn where the app kept
+/// a connector status (TalkLauncher.isToolStep), else the island just says Thinking, then her words. Plain Foundation, so it
 /// can be checked without a phone (`swiftc TalkSteps.swift`).
 enum StepMark: Hashable {
     case done, current, upcoming
@@ -14,15 +15,15 @@ struct TalkStep: Hashable {
 }
 
 enum TalkSteps {
-    /// nil while listening, done, or stopped: those keep the listening layout.
+    /// nil while listening, done, stopped, or on a turn with no connector step: those keep the
+    /// plain layout (her name, Thinking or Replying, and the words).
     static func of(phase: String, status: String) -> [TalkStep]? {
         let tool = status.trimmingCharacters(in: .whitespacesAndNewlines)
-        var labels = ["Thinking"]
-        if !tool.isEmpty { labels.append(tool) }
-        labels.append("Replying")
+        guard !tool.isEmpty else { return nil }
+        let labels = ["Thinking", tool, "Replying"]
         let current: Int
         switch phase {
-        case "sending", "thinking": current = tool.isEmpty ? 0 : 1
+        case "sending", "thinking": current = 1
         case "speaking": current = labels.count - 1
         default: return nil
         }

@@ -23,6 +23,13 @@ final class TalkEngine {
     private var gen = 0
     private var mic: MicCapture?
     private var testFeed: Task<Void, Never>?
+    /// Simulator check (`-NefTalkTestOpenMic YES` with one `-NefTalkTestWav` file): the file plays
+    /// on as one open mic across the whole conversation, like the talk-over mic, so going on after a
+    /// send and talking over her can be checked. Talk-over runs as with headphones (no echo there).
+    private static let testOpenMic = testFiles != nil && UserDefaults.standard.bool(forKey: "NefTalkTestOpenMic")
+    private var testMicOpen = false
+    /// The talk-over mic (or the open test mic) is running.
+    private var micOpen: Bool { duplex != nil || testMicOpen }
 
     /// WAV files from the `NefTalkTestWav` launch argument (comma-separated), read in place of the mic.
     private static let testFiles: [URL]? = UserDefaults.standard.string(forKey: "NefTalkTestWav").map {
@@ -123,13 +130,30 @@ final class TalkEngine {
     private var spokenTurn = false
     /// This turn's replies with a voice (`speechId` from each `agent` event), in order.
     private var turnSpeechIds: [String] = []
-    /// Your words as you say them, recognised on the phone while it listens (display only).
+    /// Your words as you say them, recognised on the phone while it listens (display, and the
+    /// fragment check after cutting her off).
     private let liveWords = LiveWords()
+    /// The live words of the listen under way, as last recognised.
+    private var liveText = ""
+    /// This listen began by talking over her: a filler fragment isn't sent alone (`TurnFragment`).
+    private var listenAfterCut = false
+    /// What she'd said when she was cut off, for that check.
+    private var cutHerText = ""
+    /// A filler fragment was held back: the listen goes on for the rest.
+    private var heldFragment = false
+    /// After a voice turn is sent, before her voice: the owner going on (`TurnResume`).
+    private var resume: TurnResume?
+    private var resumeBuffer: [Float] = []
+    /// The audio of the voice turn in flight, joined to what follows if they go on before the hub heard it.
+    private var sentSamples: [Int16] = []
 
     private init() {
         TalkDiagnostics.install()
         liveWords.onWords = { text, final in
-            MainActor.assumeIsolated { TalkEngine.shared.emit("liveWords", ["text": text, "final": final]) }
+            MainActor.assumeIsolated {
+                TalkEngine.shared.liveText = text
+                TalkEngine.shared.emit("liveWords", ["text": text, "final": final])
+            }
         }
         // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
         NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
@@ -220,11 +244,19 @@ final class TalkEngine {
     }
 
     /// `prefill`: she was just talked over, and this is what the owner said so far (with a little
-    /// before it); the turn continues on the talk-over mic, which is already open.
-    private func startListening(prefill: [Float]? = nil) {
+    /// before it); the turn continues on the talk-over mic, which is already open. `carry`: audio
+    /// the turn starts with (they went on after a send the hub hadn't heard yet). `afterCut`: this
+    /// listen began by cutting her off.
+    private func startListening(prefill: [Float]? = nil, carry: [Int16] = [], afterCut: Bool = false) {
         gen += 1
         let token = gen
-        if duplex != nil, listenOnDuplex(prefill: prefill ?? [], token: token) { return }
+        resume = nil
+        resumeBuffer.removeAll(keepingCapacity: true)
+        heldFragment = false
+        listenAfterCut = afterCut
+        if !afterCut { cutHerText = "" }
+        liveText = ""
+        if micOpen, listenOnDuplex(prefill: prefill ?? [], carry: carry, token: token) { return }
         switch Self.testFiles != nil ? .granted : AudioSessionSetup.permission {
         case .denied:
             notice("micDenied", "Allow the microphone in Settings")
@@ -253,12 +285,17 @@ final class TalkEngine {
             endSession()
             return
         }
+        if Self.testOpenMic, let file = Self.testFiles?.first {
+            openTestMic(file)
+            _ = listenOnDuplex(prefill: [], carry: carry, token: token)
+            return
+        }
         turnInSession += 1
         vad = VoiceActivity()
         quietMs = .infinity
         // A follow-up waits 8 s for you to start; the first press waits as long as the web page.
         vad.waitMs = turnInSession > 1 ? 8_000 : 30_000
-        samples = []
+        samples = carry
         samples.reserveCapacity(16_000 * 10)
         let (stream, continuation) = AsyncStream.makeStream(of: [Float].self)
         if let files = Self.testFiles {
@@ -306,10 +343,28 @@ final class TalkEngine {
         quietMs = level >= vad.threshold ? 0 : quietMs + ms
         switch vad.push(level: level, ms: ms) {
         case .speech?: emit("speech", [:])
-        case .end?, .max?: endCapture(send: true)
-        case .idle?: endCapture(send: false)
+        case .end?:
+            if listenAfterCut, !heldFragment, TurnFragment.holdBack(liveText, herText: cutHerText) {
+                holdFragment()
+            } else {
+                endCapture(send: true)
+            }
+        case .max?: endCapture(send: true)
+        case .idle?:
+            // A held filler fragment with nothing after it isn't a turn: nothing is sent.
+            if heldFragment { TalkDiagnostics.log("talk-over: only filler after cutting her off; nothing sent") }
+            endCapture(send: false)
         case nil: break
         }
+    }
+
+    /// Cut her off, then only filler (or her own words back): listen on, the same turn, for the rest.
+    private func holdFragment() {
+        TalkDiagnostics.log("talk-over: a filler fragment (\(TurnFragment.words(liveText).count) words); listening on for the rest")
+        heldFragment = true
+        vad = VoiceActivity()
+        vad.waitMs = TurnFragment.waitMs
+        quietMs = .infinity
     }
 
     /// The owner pressed while she listens: they're done. Mid-sentence, what they said is sent and
@@ -328,8 +383,10 @@ final class TalkEngine {
     var conversing: Bool { phase != .idle || handsFree }
 
     private func stopMic() {
-        testFeed?.cancel()
-        testFeed = nil
+        if !testMicOpen {
+            testFeed?.cancel()
+            testFeed = nil
+        }
         mic?.stop()
         mic = nil
         micStream?.finish()
@@ -358,6 +415,7 @@ final class TalkEngine {
         }
         #endif
         let wav = WAV.encode(samples)
+        sentSamples = samples
         samples = []
         spokeEndAt = CACurrentMediaTime()
         marks = [:]
@@ -374,8 +432,11 @@ final class TalkEngine {
         let interrupted = pendingInterrupt
         pendingInterrupt = nil
         let path = "/api/threads/\(threadId)/listen"
-        // The mic for talking over her opens now, so it's ready by her first word.
+        // The mic for talking over her opens now, so it's ready by her first word. Until then it
+        // also hears whether they go on talking (`TurnResume`).
         prepareTalkOver()
+        resume = micOpen ? TurnResume() : nil
+        resumeBuffer.removeAll(keepingCapacity: true)
         runTurn(spoken: true) { hub in
             var request = try await HubHTTP.request(hub, path, method: "POST", body: wav, contentType: "audio/wav")
             if let interrupted { request.setValue(interrupted.header, forHTTPHeaderField: "x-nef-interrupted") }
@@ -777,6 +838,8 @@ final class TalkEngine {
         playerOnDuplex = false
         if !keepTalkOverMic { closeTalkOver() }
         pendingInterrupt = nil
+        resume = nil
+        resumeBuffer.removeAll(keepingCapacity: true)
         clipMarks = []
         turnSpeechIds = []
         gaps.reset()
@@ -1168,6 +1231,12 @@ extension TalkEngine {
         let route = TalkOverSettings.route()
         let mode = TalkOverMode.choose(on: TalkOverSettings.on, speaker: TalkOverSettings.speaker, bluetooth: TalkOverSettings.bluetooth, route: route,
                                        spoken: spokenTurn && Self.testFiles == nil && AudioSessionSetup.permission == .granted)
+        if Self.testOpenMic {
+            // Simulator check: the open test mic stands in for the talk-over mic, as with headphones.
+            talkOverMode = testMicOpen ? .headphones : .off
+            detector = TalkOverDetector(tuning: TalkOverDetector.tuning(herLevelCounts: false))
+            return
+        }
         if mode != talkOverMode || (duplex.map { $0.voiceProcessing != mode.voiceProcessing } ?? false) { closeTalkOver() }
         // The player is reused across a hands-free session: start each reply at full volume.
         restoreVolume()
@@ -1199,8 +1268,37 @@ extension TalkEngine {
         }
     }
 
+    /// The open test mic: the file at the pace of live audio, then silence, through the same path as
+    /// the talk-over mic's chunks (`duplexChunk`).
+    private func openTestMic(_ file: URL) {
+        guard !testMicOpen else { return }
+        testMicOpen = true
+        recentMic.clear()
+        frameBuffer.removeAll(keepingCapacity: true)
+        TalkDiagnostics.log("test: open mic from \(file.lastPathComponent)")
+        testFeed = Task { [weak self] in
+            let samples = await Task.detached { TestFeed.readMono16k(file) ?? [] }.value
+            let step = WAV.sampleRate / 10
+            var offset = 0
+            // The file, then up to two minutes of quiet.
+            while offset < samples.count + WAV.sampleRate * 120 {
+                guard !Task.isCancelled, let self, self.testMicOpen else { return }
+                let chunk: [Float] = (offset..<(offset + step)).map { $0 < samples.count ? samples[$0] : 0 }
+                if offset < samples.count, offset + step >= samples.count { TalkDiagnostics.log("test: open mic file done") }
+                self.duplexChunk(MicChunk(samples: chunk, at: CACurrentMediaTime()))
+                offset += step
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
     /// Closes the talk-over mic (and turns voice processing off). The player on its engine goes first.
     private func closeTalkOver() {
+        if testMicOpen {
+            testMicOpen = false
+            testFeed?.cancel()
+            testFeed = nil
+        }
         if playerOnDuplex {
             player?.release()
             player = nil
@@ -1220,13 +1318,13 @@ extension TalkEngine {
 
     /// The next listening turn reads the talk-over mic, already open: after she was talked over
     /// (`prefill` is what they said so far), or the next hands-free turn.
-    private func listenOnDuplex(prefill: [Float], token: Int) -> Bool {
-        guard duplex != nil else { return false }
+    private func listenOnDuplex(prefill: [Float], carry: [Int16], token: Int) -> Bool {
+        guard micOpen else { return false }
         turnInSession += 1
         vad = VoiceActivity()
         quietMs = .infinity
         vad.waitMs = turnInSession > 1 ? 8_000 : 30_000
-        samples = []
+        samples = carry
         samples.reserveCapacity(16_000 * 10)
         listeningOnDuplex = true
         set(.listening)
@@ -1250,6 +1348,7 @@ extension TalkEngine {
             return
         }
         recentMic.push(chunk.samples)
+        if resume != nil { watchResume(chunk) }
         guard phase == .speaking, talkOverMode != .off, !detector.cut, !liveIds.isEmpty || touchVoicing else {
             frameBuffer.removeAll(keepingCapacity: true)
             return
@@ -1266,6 +1365,10 @@ extension TalkEngine {
             switch detector.push(micDb: TalkOverDetector.db(frame), playbackDb: her) {
             case .duck?: duck(true)
             case .restore?: duck(false)
+            case .hold?: hold()
+            case .resume?:
+                TalkDiagnostics.log("talk-over: quiet without her voice, it was her echo; back to full (bar +\(Int(Float(detector.raises) * detector.tuning.raiseDb)) dB)")
+                duck(false)
             case .cut?:
                 frameBuffer.removeAll(keepingCapacity: true)
                 talkedOver(chunkSeconds: Double(chunk.samples.count) / rate)
@@ -1287,6 +1390,14 @@ extension TalkEngine {
 
     static let duckVolume: Float = 0.4
 
+    /// Held: she goes silent at once (still running, so nothing is lost if it was her echo) while
+    /// the mic is checked without her voice in the room.
+    private func hold() {
+        TalkDiagnostics.log("talk-over: hold (checking the mic without her)")
+        rampVolume(to: 0, steps: 2)
+        emit("talkOver", ["state": "ducked"])
+    }
+
     /// Back to full at once, with any ramp in flight called off.
     private func restoreVolume() {
         volumeRamp?.cancel()
@@ -1294,16 +1405,16 @@ extension TalkEngine {
         player?.volume = 1
     }
 
-    /// About 90 ms, so the change doesn't click.
-    private func rampVolume(to target: Float) {
+    /// About 90 ms (`steps` × 15 ms), so the change doesn't click.
+    private func rampVolume(to target: Float, steps: Int = 6) {
         volumeRamp?.cancel()
         guard let player else { return }
         let from = player.volume
         volumeRamp = Task { [weak self] in
-            for step in 1...6 {
+            for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(15))
                 guard !Task.isCancelled, let self, self.player === player else { return }
-                player.volume = from + (target - from) * Float(step) / 6
+                player.volume = from + (target - from) * Float(step) / Float(steps)
             }
         }
     }
@@ -1318,7 +1429,46 @@ extension TalkEngine {
         cutOff(keepTalkOverMic: true)
         MouthBus.shared.clear()
         pendingInterrupt = payload
-        startListening(prefill: prefill)
+        cutHerText = payload?.heardText ?? ""
+        startListening(prefill: prefill, afterCut: true)
+    }
+
+    /// Between the send and her voice: are they going on with what they were saying?
+    private func watchResume(_ chunk: MicChunk) {
+        guard var watch = resume else { return }
+        let started = marks["firstAudio"] != nil || clipMarks.contains { $0.startsAt != nil }
+        guard TurnResume.allowed(phase: phase.rawValue, herVoiceStarted: started, touchVoicing: touchVoicing) else {
+            resume = nil
+            resumeBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        resumeBuffer.append(contentsOf: chunk.samples)
+        let size = TalkOverDetector.frameSamples
+        var offset = 0
+        var wentOn = false
+        while !wentOn, resumeBuffer.count - offset >= size {
+            wentOn = watch.push(micDb: TalkOverDetector.db(resumeBuffer[offset..<(offset + size)]))
+            offset += size
+        }
+        resumeBuffer.removeFirst(offset)
+        resume = watch.expired ? nil : watch
+        if wentOn { wentOnTalking(spokenMs: watch.spokenMs + Double(resumeBuffer.count) / Double(TalkOverDetector.sampleRate) * 1000) }
+    }
+
+    /// They went on talking before she answered: the turn on its way is called off and what they
+    /// say now continues it. The hub hadn't heard the first part: it goes again, joined. It had: it's
+    /// in the chat, and only the rest goes; the reply it started (never heard) is removed.
+    private func wentOnTalking(spokenMs: Double) {
+        let heardByHub = marks["heard"] != nil
+        let carry = TurnResume.carried(previous: sentSamples, heardByHub: heardByHub)
+        let ids = turnSpeechIds
+        let prefill = recentMic.tail(spokenMs / 1000 + RecentMic.preRollSeconds)
+        TalkDiagnostics.log(String(format: "went on talking %.1fs after the send (hub %@); the same turn", (CACurrentMediaTime() - spokeEndAt), heardByHub ? "had heard the first part" : "hadn't heard it yet, sent again joined"))
+        cutOff(keepTalkOverMic: true)
+        // Takes the chat over on the hub: without an interruption a chat still answering refuses the
+        // next turn (409). Nothing of hers was heard: a reply it started is removed.
+        pendingInterrupt = InterruptPayload(speechIds: Array(ids.prefix(50)), heardText: "")
+        startListening(prefill: prefill, carry: carry)
     }
 }
 
