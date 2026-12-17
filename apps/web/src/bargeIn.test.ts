@@ -16,46 +16,33 @@ function feed(detector: ReturnType<typeof createBargeIn>, level: number, ms: num
   return events;
 }
 
-describe("talking over her: when to duck, cut and restore", () => {
-  it("ducks after 300 ms of speech and cuts once 450 ms of the last second is speech", () => {
+describe("talking over her: when to duck, hold, cut and restore", () => {
+  it("ducks after 300 ms of speech, holds her at 600 ms, and cuts once speech goes on without her", () => {
     const clock = { t: 0 };
     const detector = createBargeIn();
     assert.deepEqual(feed(detector, 0.002, 400, 0, clock), []);
-    const events = feed(detector, 0.08, 600, 0, clock);
-    assert.deepEqual(events.map((e) => e.event), ["duck", "cut"]);
+    const events = feed(detector, 0.08, 1200, 0, clock);
+    assert.deepEqual(events.map((e) => e.event), ["duck", "hold", "cut"]);
     assert.equal(events[0]!.at - 400, 300);
-    assert.equal(events[1]!.at - 400, 460);
+    assert.equal(events[1]!.at - 400, 600);
+    // Held: the first 200 ms don't count, then 150 ms of speech.
+    assert.ok(events[2]!.at - 400 > 600 + 200 + 150 - FRAME && events[2]!.at - 400 <= 600 + 200 + 150 + FRAME, `cut at ${events[2]!.at - 400}`);
     // Done: nothing more.
     assert.deepEqual(feed(detector, 0.08, 500, 0, clock), []);
   });
 
-  it("bridges gaps of up to 300 ms between words, toward turning her down and toward a cut", () => {
+  it("held, with the mic quiet once her voice is off, it was her echo: she resumes and the bar goes up", () => {
     const detector = createBargeIn();
     feed(detector, 0.002, 400);
-    // 200 ms of words, a 200 ms gap, then words: at 100 ms the run has 300 ms of speech, so she's turned down;
-    // at 120 ms the last second holds 200 + 200 (bridged) + 120 = 520 ms of speech, so she's cut off.
-    assert.deepEqual(feed(detector, 0.08, 200), []);
-    assert.deepEqual(feed(detector, 0.002, 200), []);
-    assert.deepEqual(feed(detector, 0.08, 120).map((e) => e.event), ["duck", "cut"]);
-  });
-
-  it("a gap over 300 ms isn't counted toward a cut", () => {
-    const detector = createBargeIn();
-    feed(detector, 0.002, 400);
-    // Turned down after 300 ms of words, then a 320 ms pause.
-    assert.deepEqual(feed(detector, 0.08, 300).map((e) => e.event), ["duck"]);
-    assert.deepEqual(feed(detector, 0.002, 320), []);
-    // 140 ms more: 300 + 140 = 440 in the last second, the pause left out: not a cut. 20 ms more is.
-    assert.deepEqual(feed(detector, 0.08, 140), []);
-    assert.deepEqual(feed(detector, 0.08, 20).map((e) => e.event), ["cut"]);
-  });
-
-  it("counts gaps of 300 ms or less between speech, and never a gap before the first or after the last", () => {
-    const frames = (pattern: string) => [...pattern].map((c) => ({ ms: 10, speech: c === "x" }));
-    // 10 ms frames: 3 speech, 30 quiet (300 ms, bridged), 2 speech, 31 quiet (310 ms, not), 1 speech, quiet after.
-    const run = `${"-".repeat(5)}xxx${"-".repeat(30)}xx${"-".repeat(31)}x${"-".repeat(10)}`;
-    assert.equal(bridgedSpeechMs(frames(run), 300), 30 + 300 + 20 + 10);
-    assert.equal(bridgedSpeechMs(frames("----"), 300), 0);
+    assert.deepEqual(feed(detector, 0.08, 600).map((e) => e.event), ["duck", "hold"]);
+    assert.equal(detector.holding, true);
+    // Her echo dies away within the skip; then quiet for the check.
+    assert.deepEqual(feed(detector, 0.08, 100), []);
+    const events = feed(detector, 0.002, 500).map((e) => e.event);
+    assert.deepEqual(events, ["resume"]);
+    assert.equal(detector.holding, false);
+    assert.equal(detector.ducked, false);
+    assert.equal(detector.raises, 1);
   });
 
   it("a gap over 300 ms starts the run again, and 500 ms of quiet turns her back up", () => {
@@ -66,9 +53,17 @@ describe("talking over her: when to duck, cut and restore", () => {
     // The run restarted: 200 ms isn't enough to duck.
     assert.deepEqual(feed(detector, 0.08, 200), []);
     assert.deepEqual(feed(detector, 0.08, 100).map((e) => e.event), ["duck"]);
-    // A cough: quiet after it, so she comes back up without being cut.
+    // A cough: quiet after it, so she comes back up without being held or cut.
     assert.deepEqual(feed(detector, 0.002, 480), []);
     assert.deepEqual(feed(detector, 0.002, 20).map((e) => e.event), ["restore"]);
+  });
+
+  it("counts gaps of 300 ms or less between speech, and never a gap before the first or after the last", () => {
+    const frames = (pattern: string) => [...pattern].map((c) => ({ ms: 10, speech: c === "x" }));
+    // 10 ms frames: 3 speech, 30 quiet (300 ms, bridged), 2 speech, 31 quiet (310 ms, not), 1 speech, quiet after.
+    const run = `${"-".repeat(5)}xxx${"-".repeat(30)}xx${"-".repeat(31)}x${"-".repeat(10)}`;
+    assert.equal(bridgedSpeechMs(frames(run), 300), 30 + 300 + 20 + 10);
+    assert.equal(bridgedSpeechMs(frames("----"), 300), 0);
   });
 
   it("speech spread thinly over more than a second never cuts", () => {
@@ -80,6 +75,7 @@ describe("talking over her: when to duck, cut and restore", () => {
       events.push(...feed(detector, 0.002, 400).map((e) => e.event));
     }
     assert.ok(!events.includes("cut"));
+    assert.ok(!events.includes("hold"));
   });
 
   it("doesn't take her own voice leaking back for the owner", () => {
@@ -88,7 +84,7 @@ describe("talking over her: when to duck, cut and restore", () => {
     // Echo at 0.025 while she plays at 0.2 RMS: under 0.15 of her level, so not speech.
     assert.deepEqual(feed(detector, 0.025, 2000, 0.2), []);
     // The owner, much louder than what's left of her: speech.
-    assert.deepEqual(feed(detector, 0.09, 500, 0.2).map((e) => e.event), ["duck", "cut"]);
+    assert.deepEqual(feed(detector, 0.09, 1000, 0.2).map((e) => e.event), ["duck", "hold", "cut"]);
   });
 
   it("a click or a bump isn't speech", () => {
@@ -170,23 +166,35 @@ describe("talking over her inside the Mac app", () => {
 
 /**
  * Her voice with pauses, as Irodori says a Japanese line ("……え、いきなり何それ。"): 300 ms of voice, 350 ms
- * of quiet, over and over. While she talks, echo cancelling leaves little of her; her echo arrives late, so
- * the tail of each phrase comes in for 300 ms after she has stopped, and the canceller lets more of it
- * through. `owner` adds them talking at that level from `ownerFrom` ms.
+ * of quiet, over and over. While she talks, echo cancelling leaves `left` of her; her echo arrives late, so
+ * the tail of each phrase comes in for 300 ms after she has stopped (`echo`), and the canceller lets more of
+ * it through. While she's held (muted) her voice stops, and her echo with it after `fadeMs`. `owner` adds
+ * them talking at that level from `ownerFrom` ms.
  */
-function herLine(detector: ReturnType<typeof createBargeIn>, ms: number, opts: { owner?: number; ownerFrom?: number } = {}) {
+function herLine(
+  detector: ReturnType<typeof createBargeIn>,
+  ms: number,
+  opts: { owner?: number; ownerFrom?: number; echo?: number; left?: number; fadeMs?: number } = {},
+) {
   const events: { event: BargeInEvent; at: number }[] = [];
   const voice = 0.2;
-  const echo = 0.025;
+  const echo = opts.echo ?? 0.025;
+  const left = opts.left ?? 0.008;
+  const fadeMs = opts.fadeMs ?? 120;
   let lastVoice = -Infinity;
+  let heldSince = -Infinity;
   for (let t = 0; t < ms; t += FRAME) {
-    const speaking = t % 650 < 300;
+    if (detector.holding && heldSince < 0) heldSince = t;
+    if (!detector.holding) heldSince = -Infinity;
+    const silenced = detector.holding;
+    const speaking = t % 650 < 300 && !silenced;
     if (speaking) lastVoice = t;
-    const out = speaking ? voice : 0;
-    // What's left of her while she talks; then the late tail of her last word, still coming in.
-    const heardEcho = speaking ? 0.008 : t - lastVoice <= 300 ? echo : 0.002;
+    const out = t % 650 < 300 ? voice : 0;
+    // What's left of her while she talks; then the late tail of her last word, still coming in. Held, she's
+    // silent: her echo fades out.
+    const echoNow = silenced ? (t - heldSince < fadeMs ? echo : 0.002) : speaking ? left : t - lastVoice <= 300 ? echo : 0.002;
     const owner = opts.owner !== undefined && t >= (opts.ownerFrom ?? 0) ? opts.owner : 0;
-    const event = detector.push(Math.max(heardEcho, owner), FRAME, out);
+    const event = detector.push(Math.max(echoNow, owner), FRAME, out);
     if (event) events.push({ event, at: t });
   }
   return events;
@@ -197,23 +205,34 @@ describe("talking over her: her own echo", () => {
     assert.deepEqual(herLine(createBargeIn(), 10_000), []);
   });
 
-  it("without holding her level, those pauses cut her off within a couple of seconds (the bug)", () => {
-    const events = herLine(createBargeIn({ echoHoldMs: 0 }), 10_000);
-    assert.deepEqual(events.map((e) => e.event).slice(0, 2), ["duck", "cut"]);
-    assert.ok(events[1]!.at < 2000, `cut at ${events[1]!.at} ms`);
+  it("without holding her level, those pauses turn her down, but the check without her voice keeps her talking", () => {
+    const events = herLine(createBargeIn({ echoHoldMs: 0 }), 10_000).map((e) => e.event);
+    assert.ok(events.includes("hold"), events.join(","));
+    assert.ok(!events.includes("cut"), events.join(","));
   });
 
-  it("the owner talking over the same line still cuts her off at once", () => {
+  it("her echo loud enough to pass the bar (the 17 Dec bug) never cuts her off: she resumes, and the bar rises", () => {
+    // What's left of her while she talks is 0.05 against her 0.2: over the 0.15 share, so it reads as speech.
+    const detector = createBargeIn();
+    const events = herLine(detector, 10_000, { left: 0.05, echo: 0.05 }).map((e) => e.event);
+    assert.ok(!events.includes("cut"), events.join(","));
+    assert.equal(events.filter((e) => e === "resume").length, events.filter((e) => e === "hold").length);
+    assert.ok(events.includes("resume"));
+    // After a raise or two she isn't even turned down any more.
+    assert.ok(detector.raises >= 1);
+  });
+
+  it("the owner talking over the same line still cuts her off within a second", () => {
     const events = herLine(createBargeIn(), 6000, { owner: 0.1, ownerFrom: 2000 });
-    assert.deepEqual(events.map((e) => e.event), ["duck", "cut"]);
-    assert.ok(events[1]!.at - 2000 <= 500, `cut ${events[1]!.at - 2000} ms after they started`);
+    assert.deepEqual(events.map((e) => e.event), ["duck", "hold", "cut"]);
+    assert.ok(events[2]!.at - 2000 <= 1000, `cut ${events[2]!.at - 2000} ms after they started`);
   });
 
-  it("a quiet owner (0.035, her at 0.2) talking over the same line still cuts her off within 0.6 s", () => {
+  it("a quiet owner (0.035, her at 0.2) talking over the same line still cuts her off within 1.3 s", () => {
     for (const from of [2000, 2150, 2300, 2450]) {
       const events = herLine(createBargeIn(), 6000, { owner: 0.035, ownerFrom: from });
-      assert.deepEqual(events.map((e) => e.event), ["duck", "cut"], `from ${from} ms`);
-      assert.ok(events[1]!.at - from <= 600, `cut ${events[1]!.at - from} ms after they started at ${from}`);
+      assert.deepEqual(events.map((e) => e.event), ["duck", "hold", "cut"], `from ${from} ms`);
+      assert.ok(events[2]!.at - from <= 1300, `cut ${events[2]!.at - from} ms after they started at ${from}`);
     }
   });
 
@@ -229,7 +248,7 @@ describe("talking over her: her own echo", () => {
       }
       return events;
     };
-    assert.deepEqual(run(createBargeIn()), ["duck", "cut"]);
+    assert.deepEqual(run(createBargeIn()), ["duck", "hold", "cut"]);
     assert.deepEqual(run(createBargeIn({ duckLevel: 1 })), ["duck", "restore"], "read before her volume, the quieter owner is lost");
   });
 });

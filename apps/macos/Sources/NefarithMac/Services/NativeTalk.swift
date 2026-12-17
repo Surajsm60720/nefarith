@@ -1240,6 +1240,10 @@ extension NativeTalk {
             switch detector.push(micDb: TalkOverDetector.db(frame), playbackDb: her) {
             case .duck?: duck(true)
             case .restore?: duck(false)
+            case .hold?: hold()
+            case .resume?:
+                Self.log("talk-over: quiet without her voice, it was her echo; back to full (bar +\(Int(Float(detector.raises) * detector.tuning.raiseDb)) dB)")
+                duck(false)
             case .cut?:
                 frameBuffer.removeAll(keepingCapacity: true)
                 talkedOver(chunkSeconds: Double(chunk.samples.count) / rate)
@@ -1262,16 +1266,23 @@ extension NativeTalk {
 
     nonisolated static let duckVolume: Float = 0.4
 
-    /// About 90 ms, so the change doesn't click.
-    private func rampVolume(to target: Float) {
+    /// Held: she goes silent at once (still running, so nothing is lost if it was her echo) while
+    /// the mic is checked without her voice in the room.
+    private func hold() {
+        Self.log("talk-over: hold (checking the mic without her)")
+        rampVolume(to: 0, steps: 2)
+    }
+
+    /// About 90 ms (`steps` × 15 ms), so the change doesn't click.
+    private func rampVolume(to target: Float, steps: Int = 6) {
         volumeRamp?.cancel()
         guard let player else { return }
         let from = player.volume
         volumeRamp = Task { [weak self] in
-            for step in 1...6 {
+            for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(15))
                 guard !Task.isCancelled, let self, self.player === player else { return }
-                player.volume = from + (target - from) * Float(step) / 6
+                player.volume = from + (target - from) * Float(step) / Float(steps)
             }
         }
     }

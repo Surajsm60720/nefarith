@@ -22,7 +22,7 @@ type Options = {
   /** Stop her and say what was cut off (see TalkDeps.cutOff). */
   cutOff?: () => InterruptPayload | null;
   /** Talking over her: whether it's on here, turning her down, and her voice's loudness. */
-  talkOver?: { enabled: () => boolean; duck: (on: boolean) => void; outputLevel: () => number };
+  talkOver?: { enabled: () => boolean; duck: (on: boolean) => void; hold?: () => void; outputLevel: () => number };
   /** Gets `--mic-level` (0..1) while listening, for the meter. */
   levelRef: RefObject<HTMLElement | null>;
   /** The same level as a number, for a native host's listening animation. */
@@ -61,6 +61,11 @@ export function useTalk(options: Options) {
         bargeIn: {
           enabled: () => opts.current.talkOver?.enabled() ?? false,
           duck: (on) => opts.current.talkOver?.duck(on),
+          hold: () => {
+            const talkOver = opts.current.talkOver;
+            if (talkOver?.hold) talkOver.hold();
+            else talkOver?.duck(true);
+          },
           outputLevel: () => opts.current.talkOver?.outputLevel() ?? 0,
         },
         meter: (level) => {

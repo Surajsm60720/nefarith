@@ -26,14 +26,14 @@ import Testing
         #expect(abs(detector.floorDb - -60) < 0.01)
     }
 
-    @Test func steadySpeechDucksAtThreeHundredMsThenCuts() {
+    @Test func steadySpeechDucksAtThreeHundredMsHoldsAtSixHundredThenCuts() {
         var detector = settled()
         let events = feed(&detector, mic: -30, ms: 1500)
-        #expect(events.first?.1 == .duck)
+        #expect(events.map(\.1) == [.duck, .hold, .cut])
         #expect(events.first?.0 == 290) // the 30th frame completes 300 ms
-        #expect(events.contains { $0.1 == .cut })
-        let cutAt = events.first { $0.1 == .cut }!.0
-        #expect(cutAt >= 300 && cutAt <= 500)
+        #expect(events.dropFirst().first?.0 == 590) // 600 ms of voiced frames
+        // Held: 200 ms skipped while her echo dies away, then 150 ms of speech without her.
+        #expect(events.last?.0 == 590 + 200 + 150)
         #expect(detector.cut)
         // Nothing more once she's cut off.
         #expect(feed(&detector, mic: -30, ms: 500).isEmpty)
@@ -48,8 +48,8 @@ import Testing
     @Test func theOwnerOverHerVoiceStillCounts() {
         // Louder than her held level − 20 dB and the floor + 12 dB.
         var detector = settled()
-        let events = feed(&detector, mic: -22, her: -10, ms: 1000)
-        #expect(events.map(\.1).prefix(2) == [.duck, .cut])
+        let events = feed(&detector, mic: -22, her: -10, ms: 1500)
+        #expect(events.map(\.1) == [.duck, .hold, .cut])
     }
 
     @Test func headphonesIgnoreHerLevel() {
@@ -82,15 +82,58 @@ import Testing
 
     @Test func speechInPiecesStillCutsOnceDucked() {
         // The owner's test on the speakers: the canceller chops their voice into pieces with gaps
-        // over 150 ms, so one unbroken run never reaches the cut. 450 ms within a second does.
+        // over 150 ms, so one unbroken run never reaches the cut. 600 ms voiced within 1.2 s holds her.
         var detector = settled()
         var events = feed(&detector, mic: -30, ms: 320)
         #expect(events.map(\.1) == [.duck])
-        for _ in 0..<4 {
-            events += feed(&detector, mic: -60, ms: 200)
+        for _ in 0..<6 {
+            events += feed(&detector, mic: -60, ms: 120)
             events += feed(&detector, mic: -30, ms: 150)
         }
-        #expect(events.map(\.1).contains(.cut))
+        #expect(events.map(\.1) == [.duck, .hold, .cut])
+    }
+
+    /// Her voice, back through the speakers louder than her level − 20 dB (the canceller hasn't caught
+    /// up): −28 dB while she plays at −12 dB, 150 ms on, 50 ms between. `muted`: she's held, silent.
+    private func echo(_ detector: inout TalkOverDetector, ms: Int, muted: Bool = false) -> [TalkOverDetector.Event] {
+        var events: [TalkOverDetector.Event] = []
+        for i in 0..<(ms / 10) {
+            let frame: (Float, Float) = muted ? (-60, -120) : i % 20 < 15 ? (-28, -12) : (-55, -37)
+            if let event = detector.push(micDb: frame.0, playbackDb: frame.1) { events.append(event) }
+        }
+        return events
+    }
+
+    @Test func herOwnEchoOverTheBarHoldsButNeverCutsHer() {
+        var detector = settled()
+        #expect(detector.isSpeech(micDb: -28, playbackDb: -12))
+        // The old rule (450 ms within a second, gaps bridged) cut her here.
+        #expect(echo(&detector, ms: 1000) == [.duck, .hold])
+        // Held, she's silent and so is the room: it was her. She resumes, the bar 6 dB higher.
+        #expect(echo(&detector, ms: 700, muted: true) == [.resume])
+        #expect(!detector.cut)
+        #expect(detector.raises == 1)
+        // The rest of her reply plays through: the same echo is under the raised bar.
+        #expect(echo(&detector, ms: 4000).isEmpty)
+    }
+
+    @Test func theOwnerAfterAFalseHoldStillCuts() {
+        var detector = settled()
+        _ = echo(&detector, ms: 1000)
+        _ = echo(&detector, ms: 700, muted: true)
+        #expect(detector.raises == 1)
+        let events = feed(&detector, mic: -14, her: -12, ms: 1500)
+        #expect(events.map(\.1) == [.duck, .hold, .cut])
+    }
+
+    @Test func theBarRisesAtMostTwice() {
+        var detector = settled()
+        for _ in 0..<4 {
+            _ = feed(&detector, mic: -10, her: -40, ms: 620)
+            _ = feed(&detector, mic: -60, ms: 700)
+        }
+        #expect(detector.raises == 2)
+        #expect(!detector.cut)
     }
 
     @Test func quietWhileDuckedRestoresHer() {
@@ -100,8 +143,9 @@ import Testing
         #expect(events.map(\.1) == [.duck, .restore])
         #expect(!detector.ducked)
         // And it can duck again.
+        // (with the first burst still in the last 1.2 s, enough to hold her straight after).
         events += feed(&detector, mic: -30, ms: 310)
-        #expect(events.map(\.1).last == .duck)
+        #expect(events.map(\.1).dropFirst(2).first == .duck)
     }
 
     @Test func digitalSilenceIsIgnored() {

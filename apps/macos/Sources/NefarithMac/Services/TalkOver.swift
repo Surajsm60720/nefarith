@@ -48,9 +48,16 @@ enum TalkOverMode: Equatable, Sendable {
 ///   `− 20 dB` (held over a window around the frame, since the echo arrives late). Her level is
 ///   measured after her volume, so while she's ducked the bar drops with her;
 /// - 300 ms of speech (gaps up to 150 ms bridged) ducks her to 40%;
-/// - once ducked, 450 ms of speech within the last second (gaps up to 300 ms bridged) cuts her off.
-///   The owner's own test showed why it isn't one unbroken run: the canceller suppresses the mic
-///   while both talk, so their speech arrives in pieces with gaps over 150 ms;
+/// - once ducked, 600 ms of voiced frames within the last 1.2 s (gaps not counted) holds her: she
+///   goes silent (muted, still running) while the mic is checked without her voice in the room.
+///   It isn't one unbroken run: the canceller suppresses the mic while both talk, so the owner's
+///   speech arrives in pieces with gaps over 150 ms;
+/// - held, the first 200 ms don't count (her echo dies away), then 150 ms of speech within the next
+///   400 ms cuts her off. Without it the sound was her own echo (17 Dec, on the iPhone: her
+///   "Honestly?" came back through the speaker and was sent as the owner's turn; the Mac had the
+///   same rule): she comes back at full and the bar goes up 6 dB for the rest of the reply (twice
+///   at most). The same rules as the iPhone (apps/ios/Modules/Talk/ios/TalkOverPure.swift) and the
+///   page (apps/web/src/bargeIn.ts);
 /// - 500 ms of quiet while ducked brings her back to full.
 ///
 /// Re-checked offline on 103 s of her speech alone (tmp/duplex-spike/recheck.py): no ducks, no cuts.
@@ -61,16 +68,25 @@ struct TalkOverDetector: Equatable, Sendable {
         var overPlaybackDb: Float? = -20
         var bridgeMs: Double = 150
         var duckMs: Double = 300
-        /// Speech needed within the last `cutWindowMs`, once ducked, to cut her off.
-        var cutSpeechMs: Double = 450
-        var cutWindowMs: Double = 1000
-        var cutBridgeMs: Double = 300
+        /// Voiced frames needed within the last `cutWindowMs`, once ducked, to hold her.
+        var holdVoicedMs: Double = 600
+        var cutWindowMs: Double = 1200
+        /// Held: how long her echo takes to die away (output latency, the mute's ramp, the room).
+        var confirmSkipMs: Double = 200
+        /// Held: speech needed within `confirmMs` after the skip to cut her off.
+        var confirmVoicedMs: Double = 150
+        var confirmMs: Double = 400
+        /// Each false hold raises the bar by this much (both tests), at most `maxRaises` times.
+        var raiseDb: Float = 6
+        var maxRaises = 2
         var restoreMs: Double = 500
         var floorFrames = 200
         var floorQuantile = 0.3
     }
 
-    enum Event: Equatable, Sendable { case duck, cut, restore }
+    /// `hold`: mute her now and check; `cut`: they're really talking; `resume`: it was her echo
+    /// (or a short sound), back to full.
+    enum Event: Equatable, Sendable { case duck, hold, cut, resume, restore }
 
     nonisolated static let frameMs: Double = 10
     nonisolated static let frameSamples = WAV.sampleRate / 100
@@ -85,6 +101,11 @@ struct TalkOverDetector: Equatable, Sendable {
     private var gapMs: Double = 0
     private var quietMs: Double = 0
     private(set) var ducked = false
+    private(set) var holding = false
+    private var heldMs: Double = 0
+    private var heldVoicedMs: Double = 0
+    /// False holds so far in this reply: each raises the bar.
+    private(set) var raises = 0
     private(set) var cut = false
 
     init(tuning: Tuning = Tuning()) {
@@ -95,28 +116,14 @@ struct TalkOverDetector: Equatable, Sendable {
     /// Whether a frame counts as the owner speaking, with the floor as it was before it.
     func isSpeech(micDb: Float, playbackDb: Float) -> Bool {
         guard micDb > -100 else { return false }
-        var threshold = floorDb + tuning.floorOverDb
-        if let over = tuning.overPlaybackDb { threshold = max(threshold, playbackDb + over) }
+        let raised = Float(raises) * tuning.raiseDb
+        var threshold = floorDb + tuning.floorOverDb + raised
+        if let over = tuning.overPlaybackDb { threshold = max(threshold, playbackDb + over + raised) }
         return micDb > threshold
     }
 
-    /// Speech in the last second, with gaps up to `cutBridgeMs` between speech frames counted in.
-    var recentSpeechMs: Double {
-        let maxGap = Int(tuning.cutBridgeMs / Self.frameMs)
-        var total = 0, gap = 0
-        var seen = false
-        for speech in recent {
-            if speech {
-                if seen, gap <= maxGap { total += gap }
-                total += 1
-                gap = 0
-                seen = true
-            } else if seen {
-                gap += 1
-            }
-        }
-        return Double(total) * Self.frameMs
-    }
+    /// Voiced frames in the last `cutWindowMs` (gaps not counted).
+    var recentVoicedMs: Double { Double(recent.lazy.filter { $0 }.count) * Self.frameMs }
 
     /// One 10 ms frame. Returns what to do to her playback, if anything changes.
     mutating func push(micDb: Float, playbackDb: Float) -> Event? {
@@ -146,6 +153,25 @@ struct TalkOverDetector: Equatable, Sendable {
                 }
             }
         }
+        if holding {
+            heldMs += ms
+            spokenMs += ms
+            if heldMs > tuning.confirmSkipMs, speech { heldVoicedMs += ms }
+            if heldVoicedMs >= tuning.confirmVoicedMs {
+                cut = true
+                return .cut
+            }
+            guard heldMs >= tuning.confirmSkipMs + tuning.confirmMs else { return nil }
+            // Silent without her: it was her echo. Start over, with a higher bar.
+            holding = false
+            ducked = false
+            raises = min(tuning.maxRaises, raises + 1)
+            recent.removeAll(keepingCapacity: true)
+            runMs = 0
+            gapMs = 0
+            spokenMs = 0
+            return .resume
+        }
         if !ducked {
             guard runMs >= tuning.duckMs else { return nil }
             ducked = true
@@ -153,9 +179,11 @@ struct TalkOverDetector: Equatable, Sendable {
             return .duck
         }
         spokenMs += ms
-        if recentSpeechMs >= tuning.cutSpeechMs {
-            cut = true
-            return .cut
+        if recentVoicedMs >= tuning.holdVoicedMs {
+            holding = true
+            heldMs = 0
+            heldVoicedMs = 0
+            return .hold
         }
         if quietMs > tuning.restoreMs {
             ducked = false

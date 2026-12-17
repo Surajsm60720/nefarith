@@ -1984,6 +1984,12 @@ export default function App() {
         touchMedia.current?.volume(on ? DUCK_LEVEL : 1);
         setDucked(on);
       },
+      // Silent while the mic checks whether it's them or her own echo (bargeIn.ts); duck(false) brings her back.
+      hold: () => {
+        playerRef.current?.duck(0);
+        touchMedia.current?.volume(0);
+        setDucked(true);
+      },
       // The analyser's level is RMS x4 (for lip sync); the detector wants the RMS.
       // A touch line through an audio element (the fallback) can't be measured: her usual level stands in.
       outputLevel: () => (touchMedia.current?.sounding() ? TOUCH_MEDIA_LEVEL : (playerRef.current?.level() ?? 0) / 4),

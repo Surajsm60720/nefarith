@@ -51,6 +51,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function setup({ enabled = true } = {}) {
   const mic = new FakeMic();
   const ducks: boolean[] = [];
+  let holds = 0;
   const sent: { interrupted: InterruptPayload | null | undefined }[] = [];
   let cuts = 0;
   const releases: ((result: SubmitResult) => void)[] = [];
@@ -68,12 +69,12 @@ function setup({ enabled = true } = {}) {
       cuts += 1;
       return { speechIds: ["s1", "s2"], heardText: "So the thing is" };
     },
-    bargeIn: { enabled: () => enabled, duck: (on) => ducks.push(on), outputLevel: () => 0 },
+    bargeIn: { enabled: () => enabled, duck: (on) => ducks.push(on), hold: () => (holds += 1), outputLevel: () => 0 },
     setTimer: () => 0,
     clearTimer: () => undefined,
   });
   controller.setContext({ canTalk: true, busy: false, paused: false, visible: true, typing: false });
-  return { controller, mic, ducks, sent, cuts: () => cuts, release: (r: SubmitResult, index = 0) => releases[index]?.(r) };
+  return { controller, mic, ducks, sent, cuts: () => cuts, holds: () => holds, release: (r: SubmitResult, index = 0) => releases[index]?.(r) };
 }
 
 /** Conversation mode on, one thing said and sent; the reply is streaming and she has started speaking. */
@@ -98,8 +99,11 @@ describe("talking over her", () => {
     t.mic.feed(0.09, 320);
     assert.deepEqual(t.ducks, [true]);
     assert.equal(t.controller.getState().ducked, true);
-    t.mic.feed(0.09, 160);
-    assert.equal(t.cuts(), 1, "cut off once there's enough speech");
+    t.mic.feed(0.09, 280);
+    assert.equal(t.holds(), 1, "silenced while the mic checks without her voice");
+    assert.equal(t.cuts(), 0);
+    t.mic.feed(0.09, 380);
+    assert.equal(t.cuts(), 1, "cut off once they go on without her");
     assert.equal(t.mic.continued, 1, "what was heard before the cut is kept");
     assert.equal(t.controller.getState().phase, "listening");
     assert.equal(t.controller.getState().ducked, false);
@@ -114,6 +118,19 @@ describe("talking over her", () => {
     t.release("replied");
     await tick();
     assert.equal(t.controller.getState().phase, "sending");
+  });
+
+  it("her own echo holds her, then she comes back at full when the mic goes quiet without her", async () => {
+    const t = setup();
+    await replying(t);
+    t.mic.feed(0.002, 300);
+    t.mic.feed(0.09, 620);
+    assert.equal(t.holds(), 1);
+    // Her voice is off and the echo with it: quiet.
+    t.mic.feed(0.002, 620);
+    assert.deepEqual(t.ducks, [true, false]);
+    assert.equal(t.cuts(), 0);
+    assert.equal(t.controller.getState().ducked, false);
   });
 
   it("a cough turns her down and back up, without cutting her off", async () => {

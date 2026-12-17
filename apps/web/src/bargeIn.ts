@@ -32,11 +32,17 @@ type BargeInOptions = {
   duckAfterMs: number;
   /** Gaps between words up to this long don't end a run of speech. */
   bridgeMs: number;
-  /** This much speech within the last `cutWindowMs` cuts her off. */
-  cutSpeechMs: number;
+  /** Once she's turned down, this much speech (gaps not counted) within the last `cutWindowMs` holds her. */
+  holdSpeechMs: number;
   cutWindowMs: number;
-  /** Gaps between speech up to this long count as speech toward `cutSpeechMs` (as on the Mac and iPhone). */
-  cutBridgeMs: number;
+  /** Held (muted, still playing): how long her echo takes to die away (output latency, the ramp, the room). */
+  confirmSkipMs: number;
+  /** Held: this much speech within `confirmMs` after the skip cuts her off; less, and it was her echo. */
+  confirmSpeechMs: number;
+  confirmMs: number;
+  /** Each false hold raises the bar this many times (6 dB), at most `maxRaises` times in a reply. */
+  raise: number;
+  maxRaises: number;
   /** Quiet this long after turning her down turns her back up. */
   restoreAfterMs: number;
 };
@@ -44,6 +50,13 @@ type BargeInOptions = {
 /** Her volume while turned down. */
 export const DUCK_LEVEL = 0.4;
 
+/**
+ * The same rules as the iPhone and the Mac app (TalkOverDetector): 300 ms of speech turns her down;
+ * 600 ms of speech within 1.2 s holds her (silent, still playing) while the mic is checked without her
+ * voice in the room; held, the first 200 ms don't count, then 150 ms of speech within 400 ms cuts her
+ * off. Otherwise it was her own echo (17 Dec: her "Honestly?" came back through the speakers and was
+ * sent as the owner's turn): she comes back at full and the bar goes up 6 dB for the rest of the reply.
+ */
 const BARGE_IN: BargeInOptions = {
   minLevel: 0.015,
   overFloor: 3,
@@ -53,18 +66,26 @@ const BARGE_IN: BargeInOptions = {
   calibrateMs: 150,
   duckAfterMs: 300,
   bridgeMs: 300,
-  cutSpeechMs: 450,
-  cutWindowMs: 1000,
-  cutBridgeMs: 300,
+  holdSpeechMs: 600,
+  cutWindowMs: 1200,
+  confirmSkipMs: 200,
+  confirmSpeechMs: 150,
+  confirmMs: 400,
+  raise: 1.995,
+  maxRaises: 2,
   restoreAfterMs: 500,
 };
 
 /** Recorded before the moment she's cut off, so the owner's first word isn't lost. */
 const PRE_ROLL_MS = 400;
-/** What the mic keeps while watching: the cut window plus the pre-roll. */
-export const WATCH_KEEP_MS = BARGE_IN.cutWindowMs + PRE_ROLL_MS + 100;
+/** What the mic keeps while watching: the hold window, the check while she's held, and the pre-roll. */
+export const WATCH_KEEP_MS = BARGE_IN.cutWindowMs + BARGE_IN.confirmSkipMs + BARGE_IN.confirmMs + PRE_ROLL_MS + 100;
 
-export type BargeInEvent = "duck" | "cut" | "restore";
+/**
+ * `duck`: turn her down; `hold`: silence her now and listen without her voice in the room; `cut`: the
+ * owner is really talking; `resume`: it was her echo, back to full; `restore`: quiet again, back to full.
+ */
+export type BargeInEvent = "duck" | "hold" | "cut" | "resume" | "restore";
 
 /** Speech among `frames` (oldest first), with each gap of `maxGapMs` or less between two speech frames counted in. */
 export function bridgedSpeechMs(frames: readonly { ms: number; speech: boolean }[], maxGapMs: number): number {
@@ -89,12 +110,17 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
   let elapsed = 0;
   let floor = opts.minLevel / opts.overFloor;
   /** The last cutWindowMs of frames: how long each was and whether it was speech. */
-  const recent: { ms: number; speech: boolean }[] = [];
+  let recent: { ms: number; speech: boolean }[] = [];
   let recentMs = 0;
   let runMs = 0;
   let gapMs = 0;
   let quietMs = 0;
   let ducked = false;
+  let holding = false;
+  let heldMs = 0;
+  let heldSpeechMs = 0;
+  /** False holds so far: each raises the bar. */
+  let raises = 0;
   let done = false;
   /** Her recent output levels, newest last, with when (elapsed ms): the echo reference is their loudest. */
   const outs: { at: number; level: number }[] = [];
@@ -110,16 +136,24 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
     get ducked() {
       return ducked;
     },
+    get holding() {
+      return holding;
+    },
+    get raises() {
+      return raises;
+    },
     /** One frame: the mic's loudness (RMS, 0..1), its length, and her own voice's loudness going out (RMS). */
     push(level: number, ms: number, outLevel = 0): BargeInEvent | null {
       if (done) return null;
       elapsed += ms;
-      const out = heldOut(ducked ? outLevel * opts.duckLevel : outLevel);
+      // Her level as it leaves: silent while held, turned down while ducked.
+      const out = heldOut(holding ? 0 : ducked ? outLevel * opts.duckLevel : outLevel);
       if (elapsed <= opts.calibrateMs) {
         floor = Math.min(elapsed === ms ? level : floor, level, opts.minLevel);
         return null;
       }
-      const threshold = Math.max(opts.minLevel, floor * opts.overFloor, out * opts.echoRatio);
+      const raised = opts.raise ** raises;
+      const threshold = Math.max(opts.minLevel, floor * opts.overFloor * raised, out * opts.echoRatio * raised);
       const speech = level >= threshold;
       if (!speech) floor = level < floor ? floor * 0.7 + level * 0.3 : floor * 0.98 + level * 0.02;
 
@@ -138,17 +172,40 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
         if (gapMs > opts.bridgeMs) runMs = 0;
       }
 
-      // Once she's turned down (as on the Mac and iPhone), enough speech in the last second cuts her off.
-      const spoken = ducked ? bridgedSpeechMs(recent, opts.cutBridgeMs) : 0;
-      if (spoken >= opts.cutSpeechMs) {
-        done = true;
-        return "cut";
+      if (holding) {
+        // Her voice is off: what the mic hears now (after her echo dies away) is the room, or them.
+        heldMs += ms;
+        if (heldMs > opts.confirmSkipMs && speech) heldSpeechMs += ms;
+        if (heldSpeechMs >= opts.confirmSpeechMs) {
+          done = true;
+          return "cut";
+        }
+        if (heldMs < opts.confirmSkipMs + opts.confirmMs) return null;
+        // Quiet without her: it was her own voice coming back. Start over, with a higher bar.
+        holding = false;
+        ducked = false;
+        raises = Math.min(opts.maxRaises, raises + 1);
+        recent = [];
+        recentMs = 0;
+        runMs = 0;
+        gapMs = 0;
+        return "resume";
       }
-      if (!ducked && runMs >= opts.duckAfterMs) {
+      if (!ducked) {
+        if (runMs < opts.duckAfterMs) return null;
         ducked = true;
         return "duck";
       }
-      if (ducked && quietMs >= opts.restoreAfterMs) {
+      // Turned down, enough speech in the window: silence her and check without her voice.
+      let spoken = 0;
+      for (const frame of recent) if (frame.speech) spoken += frame.ms;
+      if (spoken >= opts.holdSpeechMs) {
+        holding = true;
+        heldMs = 0;
+        heldSpeechMs = 0;
+        return "hold";
+      }
+      if (quietMs >= opts.restoreAfterMs) {
         ducked = false;
         runMs = 0;
         return "restore";

@@ -78,6 +78,8 @@ export type TalkDeps = {
     enabled: () => boolean;
     /** Turn her down (true) or back up. */
     duck: (on: boolean) => void;
+    /** Silence her (still playing) while the mic is checked without her voice; `duck(false)` brings her back. */
+    hold?: () => void;
     /** Her voice's loudness going out (RMS 0..1), so her own echo isn't taken for the owner. */
     outputLevel: () => number;
     create?: () => BargeIn;
@@ -385,7 +387,11 @@ export class TalkController {
           bargeIn.duck(true);
           this.state = { ...this.state, ducked: true };
           this.emit();
-        } else if (event === "restore") {
+        } else if (event === "hold") {
+          // Silent for a moment: if they're really talking, they go on; if it was her echo, the mic goes quiet.
+          if (bargeIn.hold) bargeIn.hold();
+          else bargeIn.duck(true);
+        } else if (event === "restore" || event === "resume") {
           bargeIn.duck(false);
           this.state = { ...this.state, ducked: false };
           this.emit();
