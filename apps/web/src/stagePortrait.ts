@@ -23,8 +23,12 @@ const SETTLE_STEPS = 45;
 
 type PortraitResult = { agentId: string; png: string; model: string };
 
-/** Draws her and returns the still as a PNG data URL, `size` pixels square. */
-export async function makePortrait(agentId: string, size: number): Promise<PortraitResult> {
+/**
+ * Draws her and returns the still as a PNG data URL, `size` pixels square. `sharesPage`: the stage
+ * is drawing on this page too (the web's faces, faces.tsx), so the framework's shader cache, which
+ * every context shares, is left alone; freeing it would pull the shaders from under her stage.
+ */
+export async function makePortrait(agentId: string, size: number, { sharesPage = false }: { sharesPage?: boolean } = {}): Promise<PortraitResult> {
   const models = await castModels();
   const entry = models.get(agentId);
   const rig = rigFor(entry?.rig);
@@ -57,7 +61,7 @@ export async function makePortrait(agentId: string, size: number): Promise<Portr
     return { agentId, png: out.toDataURL("image/png"), model: entry.url };
   } finally {
     model.release();
-    releaseShaders();
+    if (!sharesPage) releaseShaders();
     gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 }

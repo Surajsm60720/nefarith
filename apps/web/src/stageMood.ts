@@ -32,6 +32,14 @@ export type StageMoodInput = {
 const latest = new Map<string, StageMood>();
 const now = () => Date.now();
 let seq = 0;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((listener) => listener());
+
+/** Called after any mood changes (for words that show her mood, like the name chip). Returns unsubscribe. */
+export function onStageMood(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 /**
  * Record a mood for a companion. Accepts the SSE payload or a stored message.
@@ -46,6 +54,7 @@ export function setStageMood(input: StageMoodInput | null | undefined): boolean 
   const at = Number.isFinite(created) ? Math.min(created, now()) : now();
   seq += 1;
   latest.set(agentId, { mood: input.mood, intensity, seq, at });
+  changed();
   return true;
 }
 
@@ -53,6 +62,7 @@ export function setStageMood(input: StageMoodInput | null | undefined): boolean 
 export function clearStageMood(agentId?: string | null) {
   if (!agentId) latest.clear();
   else latest.delete(agentId);
+  changed();
 }
 
 export function stageMoodFor(agentId: string): StageMood | null {
@@ -78,4 +88,5 @@ export function resetStageMoods(messages: readonly (StageMoodInput & { role?: st
     seen.add(agentId);
     setStageMood(message);
   }
+  changed();
 }
