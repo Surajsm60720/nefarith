@@ -156,7 +156,7 @@ Only the chat key is required. Everything else has a working default.
 | `NEF_BRIDGES` | on | `0` keeps app and window control off, whatever any app sets. |
 | `NEF_SYSTEM_CONTROLS` | on | `0` keeps volume, brightness and music control off. |
 | `NEF_CONNECTORS` | on | `0` keeps every connector off. |
-| `NEF_CONNECTOR_<ID>_<KEY>` | none | A connector's token or setting, such as `NEF_CONNECTOR_GRAFANA_TOKEN`. The browser's Settings tab shows each name under Connections. Connectors you sign in to (Google, GitHub) are set up only in the Mac app. |
+| `NEF_CONNECTOR_<ID>_<KEY>` | none | A connector's token or setting, such as `NEF_CONNECTOR_GRAFANA_TOKEN`. The browser's Settings (the gear at the top right) shows each name under Connections. Connectors you sign in to (Google, GitHub) are set up only in the Mac app. |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`, `ELEVENLABS_BASE_URL` | none | Cloud voices. Not offered in the apps at the moment; leave them empty. |
 
 The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VOICE_TOKEN` itself, with fresh secrets each time it opens. Don't set them for a hub the app starts.
@@ -358,7 +358,7 @@ A browser on another device can open the page but can't use the microphone over 
 ### Getting a pairing code
 
 - **Mac app:** Settings › iPhone shows a QR code, a 6-digit code and a link.
-- **A browser on the hub's machine:** the Settings tab shows the same.
+- **A browser on the hub's machine:** Settings (the gear at the top right) shows the same.
 - **A server without a screen:** run this on the server:
 
   ```bash
