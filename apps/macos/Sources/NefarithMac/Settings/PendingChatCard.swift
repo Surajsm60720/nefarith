@@ -3,9 +3,14 @@ import SwiftUI
 /// Who sent a change the hub is holding for the owner here: a linked device (the paired phone or a
 /// paired browser), or a page in a browser on this Mac (no device).
 enum HeldSource {
-    /// The small orange line above the card.
+    /// The small line in her colour at the top of the card.
     nonisolated static func caption(device: String?) -> String {
         device == nil ? "Changed from a page in your browser" : "Changed from your phone"
+    }
+
+    /// The symbol before that line: the phone, or a page in a browser.
+    nonisolated static func symbol(caption: String) -> String {
+        caption == Self.caption(device: nil) ? "globe" : "iphone"
     }
 
     /// The sender as the start of a sentence.
@@ -28,30 +33,46 @@ struct HeldChangeCard<Detail: View>: View {
     @State private var working = false
     @State private var problem: String?
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        SettingsCard {
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                Text(summary)
-                    .fixedSize(horizontal: false, vertical: true)
-                detail()
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let problem {
-                    Text(problem).font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Confirm") { run(true) }
-                        .buttonStyle(.borderedProminent)
-                    Button("Discard") { run(false) }
-                }
-                .disabled(working)
+        let teal = Theme.her(scheme)
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Label(caption, systemImage: HeldSource.symbol(caption: caption))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(teal)
+            Text(summary)
+                .font(.system(size: 14))
+                .fixedSize(horizontal: false, vertical: true)
+            detail()
+            Text(note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let problem {
+                Text(problem).font(.caption).foregroundStyle(.red)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: Theme.Space.s) {
+                Button("Confirm") { run(true) }
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.herControl)
+                Button("Discard") { run(false) }
+                    .buttonStyle(.glass)
+            }
+            .padding(.top, Theme.Space.xs)
+            .disabled(working)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        // Held, not done: lit in her colour so it reads apart from the cards that are settled.
+        .background { shape.fill(teal.opacity(dark ? 0.09 : 0.05)) }
+        .cardSurface()
+        .overlay {
+            shape.strokeBorder(teal.opacity(contrast == .increased ? 0.9 : (dark ? 0.45 : 0.35)), lineWidth: 1)
         }
     }
 

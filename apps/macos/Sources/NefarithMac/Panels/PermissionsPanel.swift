@@ -10,7 +10,8 @@ struct PermissionsPanel: View {
     @State private var pendingBridges: HubSettings.PendingSwitch?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // Settings: what macOS lets her use on the left, her own switches on the right.
+        SettingsColumns {
             SettingsCard(title: "To talk") {
                 PermissionRow(capability: .microphone, showSwitch: showSwitches, last: true)
             }
@@ -32,10 +33,11 @@ struct PermissionsPanel: View {
                         withAnimation(Theme.settle) { self.pendingBridges = next }
                     }
                     .transition(.opacity)
+                    .settingsColumn(.trailing)
                 }
-                ControlAppsCard()
-                SystemControlsCard()
-                LookCard()
+                ControlAppsCard().settingsColumn(.trailing)
+                SystemControlsCard().settingsColumn(.trailing)
+                LookCard().settingsColumn(.trailing)
             }
         }
         .onAppear {
@@ -183,12 +185,7 @@ private struct SpeechRecognitionRow: View {
     var body: some View {
         let state = model.speechPermission
         HStack(alignment: .center, spacing: Theme.Space.m) {
-            Image(systemName: "waveform.badge.mic")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 26, height: 26)
-                .background(.teal, in: .rect(cornerRadius: 6))
-                .accessibilityHidden(true)
+            RowBadge(symbol: "waveform.badge.mic")
             VStack(alignment: .leading, spacing: 2) {
                 Text("Speech Recognition")
                 Text("So saying “Hey Yuri” can wake her. Only if you turn on wake phrases in Shortcuts.")
@@ -227,12 +224,7 @@ private struct PermissionRow: View {
         let state = model.permissions.state(capability)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: Theme.Space.m) {
-                Image(systemName: capability.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(tileColor, in: .rect(cornerRadius: 6))
-                    .accessibilityHidden(true)
+                RowBadge(symbol: capability.symbol)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(capability.title)
                     Text(capability.reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -305,26 +297,15 @@ private struct PermissionRow: View {
                     Text(mic.deviceName).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .padding(.leading, 38)
+            .padding(.leading, 40)
         case .camera:
             CameraPreview()
                 .frame(width: 240, height: 135)
                 .clipShape(.rect(cornerRadius: Theme.Radius.control))
-                .padding(.leading, 38)
+                .padding(.leading, 40)
                 .accessibilityLabel("Camera preview")
         default:
             EmptyView()
-        }
-    }
-
-    private var tileColor: Color {
-        switch capability {
-        case .microphone: .orange
-        case .camera: .green
-        case .screenRecording: .purple
-        case .systemAudio: .pink
-        case .accessibility: .blue
-        case .notifications: .red
         }
     }
 }

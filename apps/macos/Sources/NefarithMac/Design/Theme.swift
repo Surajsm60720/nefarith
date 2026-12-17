@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// House tokens. Colours mirror `apps/web/src/styles.css` (night, moon) so the native
@@ -8,6 +9,19 @@ enum Theme {
     static let nightRaised = Color(hex: 0x1E1B28)
     static let moon = Color(hex: 0xECE9F4)
     static let moonDim = Color(hex: 0xA29DB3)
+
+    /// Her teal, the one colour in Settings' chrome: the selected section, each pane's symbol,
+    /// held changes and the slider. Nefarith's own glow on night, her deeper accent on moonlight.
+    static func her(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Companion.nef.glow : Companion.nef.accent
+    }
+
+    /// Her teal behind white words (a prominent button): deep enough for 4.5:1 in both modes.
+    static let herControl = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 0x1A / 255, green: 0x76 / 255, blue: 0x71 / 255, alpha: 1)
+            : NSColor(red: 0x0A / 255, green: 0x5C / 255, blue: 0x5C / 255, alpha: 1)
+    })
 
     /// Spacing on a 4 pt grid.
     enum Space {

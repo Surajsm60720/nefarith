@@ -9,6 +9,8 @@ struct BrainPanel: View {
     @State private var where_: ProviderPlace = .cloud
     /// A chat server a phone or a page sent, waiting for Confirm (PendingChatCard).
     @State private var pendingChat: HubSettings.PendingChat?
+    /// Settings with room for two columns: the chosen provider's form sits beside the list.
+    @Environment(\.settingsWide) private var wide
 
     enum ProviderPlace: Hashable, CaseIterable {
         case cloud, local
@@ -17,20 +19,30 @@ struct BrainPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.m) {
+        SettingsColumns(spacing: Theme.Space.m) {
             if let pendingChat {
                 PendingChatCard(pending: pendingChat) {
                     let next = (try? await SharedSettings.fetch())?.chatPending
                     withAnimation(Theme.settle) { self.pendingChat = next }
                 }
                 .transition(.opacity)
+                .settingsColumn(.span)
             }
             GlassSegments(options: ProviderPlace.allCases, selection: $where_, label: \.title, systemImage: { $0.symbol })
                 .frame(maxWidth: 320)
                 .accessibilityLabel("Where the model runs")
+                .settingsColumn(.span)
             group(LLMProvider.allCases.filter { $0.isLocal == (where_ == .local) })
                 .id(where_)
                 .transition(.opacity)
+            if wide {
+                SettingsCard {
+                    ProviderDetail(provider: editing)
+                        .id(editing)
+                        .transition(.opacity)
+                }
+                .settingsColumn(.trailing)
+            }
         }
         .animation(Theme.settle, value: where_)
         .watchHubSettings { settings in
@@ -66,12 +78,12 @@ struct BrainPanel: View {
     private func group(_ providers: [LLMProvider]) -> some View {
         SettingsCard {
             ForEach(Array(providers.enumerated()), id: \.element) { i, p in
-                ProviderRow(provider: p, selected: editing == p, last: i == providers.count - 1 && editing != p) {
+                ProviderRow(provider: p, selected: editing == p, opensBeside: wide, last: i == providers.count - 1 && (editing != p || wide)) {
                     withAnimation(Theme.settle) { editing = p }
                 }
-                if editing == p {
+                if editing == p && !wide {
                     ProviderDetail(provider: p)
-                        .padding(.leading, 32)
+                        .padding(.leading, 40)
                         .padding(.bottom, Theme.Space.s)
                         .transition(.opacity)
                     if i < providers.count - 1 { Divider() }
@@ -85,16 +97,17 @@ private struct ProviderRow: View {
     @Environment(AppModel.self) private var model
     let provider: LLMProvider
     let selected: Bool
+    /// The form opens in the column beside the list rather than under the row.
+    var opensBeside = false
     let last: Bool
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
             CardRow(divider: !last) {
                 HStack(spacing: Theme.Space.m) {
-                    Image(systemName: provider.isLocal ? "desktopcomputer" : "cloud")
-                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                        .frame(width: 20)
+                    RowBadge(symbol: provider.isLocal ? "desktopcomputer" : "cloud", her: selected)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(provider.title).fontWeight(selected ? .semibold : .regular)
                         Text(provider.summary).font(.caption).foregroundStyle(.secondary)
@@ -106,7 +119,7 @@ private struct ProviderRow: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(selected ? 90 : 0))
+                        .rotationEffect(.degrees(selected && !opensBeside ? 90 : 0))
                 }
             }
             .contentShape(.rect)
@@ -121,8 +134,8 @@ private struct ProviderRow: View {
             Text("In use")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Color.accentColor.opacity(0.15), in: .capsule)
-                .foregroundStyle(Color.accentColor)
+                .background(Theme.her(colorScheme).opacity(0.15), in: .capsule)
+                .foregroundStyle(Theme.her(colorScheme))
         } else if case .ok = model.llm.result(provider) {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
         } else if model.llm.keyStored[provider] == true {
@@ -201,7 +214,7 @@ private struct ProviderDetail: View {
 
     private var keyRow: some View {
         CardRow {
-            Text("API key")
+            Text("API key").fixedSize()
         } trailing: {
             if model.llm.keyStored[provider] == true && !replacing {
                 HStack(spacing: Theme.Space.s) {
@@ -222,7 +235,7 @@ private struct ProviderDetail: View {
             } else {
                 HStack(spacing: 6) {
                     KeyField(label: "\(provider.title) API key", text: $keyDraft, prompt: provider.keyPlaceholder, onSave: saveKey)
-                        .frame(width: 290)
+                        .frame(minWidth: 170, idealWidth: 290, maxWidth: 290)
                     if replacing {
                         Button("Cancel") { replacing = false; keyDraft = "" }
                     }
@@ -243,7 +256,7 @@ private struct ProviderDetail: View {
             TextField("Address", text: binding(\.baseURL), prompt: Text(provider.defaultBaseURL.isEmpty ? "https://…" : provider.defaultBaseURL))
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
-                .frame(width: 240)
+                .frame(minWidth: 150, idealWidth: 240, maxWidth: 240)
         }
     }
 
@@ -263,7 +276,7 @@ private struct ProviderDetail: View {
                 TextField(title, text: binding(key), prompt: Text(current.isEmpty ? "Model id" : current))
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
-                    .frame(width: 210)
+                    .frame(minWidth: 150, idealWidth: 210, maxWidth: 210)
                 if case .ok(let models) = model.llm.result(provider), !models.isEmpty {
                     Menu {
                         ForEach(models.prefix(60), id: \.self) { id in

@@ -6,51 +6,44 @@ struct AppearancePane: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // The windows and the stage on the left; her model and her marks on the right.
+        SettingsColumns {
             SettingsCard(title: "Windows") {
                 CardRow(divider: false) {
-                    Text("Appearance")
+                    BadgeLabel(symbol: "circle.lefthalf.filled", title: "Appearance")
+                        .fixedSize()
                 } trailing: {
-                    GlassSegments(options: AppearanceMode.allCases, selection: $prefs.appearance, label: \.title, systemImage: { mode in
-                        switch mode {
-                        case .system: "circle.lefthalf.filled"
-                        case .light: "sun.max"
-                        case .dark: "moon"
-                        }
-                    })
-                    .frame(width: 300)
-                    .accessibilityLabel("Appearance")
+                    GlassSegments(options: AppearanceMode.allCases, selection: $prefs.appearance, label: \.title)
+                        .frame(minWidth: 180, idealWidth: 230, maxWidth: 230)
+                        .accessibilityLabel("Appearance")
                 }
             }
 
-            SettingsCard(title: "Stage", footer: "The glass never goes fully clear, so her words stay easy to read.") {
-                ReplyBoxRow(glass: $prefs.replyBoxGlass, companion: model.prefs.activeCompanion)
+            SettingsCard(title: "Stage", footer: "Her reply pill and the message box both use this. The glass never goes fully clear, so her words stay easy to read.") {
+                ReplyGlassRows(glass: $prefs.replyBoxGlass, companion: model.prefs.activeCompanion)
             }
 
             HerModelCard()
+                .settingsColumn(.trailing)
 
             SettingsCard(title: "While she's with you", footer: "Animations stop when Reduce Motion is on in System Settings → Accessibility.") {
                 CardRow {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Show her state in the menu bar")
-                        Text("A wave, lights or bars beside the icon while she listens, thinks or talks.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "menubar.rectangle", title: "Show her state in the menu bar", detail: "A wave, lights or bars beside the icon while she listens, thinks or talks.")
                 } trailing: {
                     Toggle("Show her state in the menu bar", isOn: $prefs.animateMenuBar).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Show the listening pill")
-                        Text("A small badge under the menu bar while you're in another app.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "mic", title: "Show the listening pill", detail: "A small badge under the menu bar while you're in another app.")
                 } trailing: {
                     Toggle("Show the listening pill", isOn: $prefs.showListeningHUD).labelsHidden().toggleStyle(.flow)
                 }
             }
+            .settingsColumn(.trailing)
 
             SettingsCard(title: "How they show what they're doing") {
                 ListeningGallery()
             }
+            .settingsColumn(.trailing)
         }
     }
 }
@@ -66,27 +59,22 @@ private struct HerModelCard: View {
         let status = HerModelStatus.line(busy: control.busy, autoHide: prefs.showModel && prefs.autoHideModel, showAnyway: control.showAnyway)
         SettingsCard(title: "Her model", footer: "Her words, name and mood stay either way.") {
             CardRow {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Show her model")
-                    Text("Off, her mark takes her place and the stage uses far less power.").font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "person.crop.circle", title: "Show her model", detail: "Off, her mark takes her place and the stage uses far less power.")
             } trailing: {
                 Toggle("Show her model", isOn: $prefs.showModel).labelsHidden().toggleStyle(.flow)
             }
             CardRow(divider: status != nil) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Hide it while your Mac is busy")
-                    Text("When your Mac is working hard, running hot or in Low Power Mode. It comes back once things calm down.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "cpu", title: "Hide it while your Mac is busy", detail: "When your Mac is working hard, running hot or in Low Power Mode. It comes back once things calm down.")
             } trailing: {
                 Toggle("Hide it while your Mac is busy", isOn: $prefs.autoHideModel).labelsHidden().toggleStyle(.flow)
             }
             .disabled(!prefs.showModel)
             if let status {
                 CardRow(divider: false) {
-                    Label(status.text, systemImage: control.showAnyway ? "eye" : "eye.slash")
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: Theme.Space.m) {
+                        RowBadge(symbol: control.showAnyway ? "eye" : "eye.slash")
+                        Text(status.text).foregroundStyle(.secondary)
+                    }
                 } trailing: {
                     Button(control.showAnyway ? "Hide" : "Show Anyway") { control.showAnyway.toggle() }
                 }
@@ -110,88 +98,105 @@ enum HerModelStatus {
     }
 }
 
-/// Settings › Appearance › Reply box: how solid the night glass behind her replies on the stage
-/// is, with a preview of the box over a stand-in for her. The stage changes as the slider moves.
-private struct ReplyBoxRow: View {
+/// Settings › Appearance › Stage: how solid the night glass behind her reply pill and the message box
+/// is, with a preview of both over a stand-in for her. The stage changes as the slider moves.
+/// Kept in `Preferences.replyBoxGlass`; reaches the page as `--dialogue-glass`
+/// (`TheatreWindowController.replyBoxScript`).
+private struct ReplyGlassRows: View {
     @Binding var glass: Double
     let companion: Companion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.m) {
+        let percent = Int((glass * 100).rounded())
+        VStack(alignment: .leading, spacing: 0) {
             CardRow(divider: false) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Reply box")
-                    Text("How much of her shows through behind her words.").font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "slider.horizontal.3", title: "Reply and message glass", detail: "How solid the glass is behind her words and your message box")
             } trailing: {
-                HStack(spacing: Theme.Space.s) {
-                    Slider(value: $glass, in: Preferences.replyBoxGlassRange, step: 0.05) {
-                        Text("Reply box")
-                    } minimumValueLabel: {
-                        Image(systemName: "circle.dotted").accessibilityLabel("Clearer")
-                    } maximumValueLabel: {
-                        Image(systemName: "circle.fill").accessibilityLabel("More solid")
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
-                    .accessibilityValue("\(Int((glass * 100).rounded())) percent")
-                    Text("\(Int((glass * 100).rounded())) %")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .trailing)
-                }
+                Text("\(percent) %")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 40, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
+            HStack(spacing: 10) {
+                Text("Clear").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $glass, in: Preferences.replyBoxGlassRange, step: 0.05) {
+                    Text("Reply and message glass")
+                }
+                .labelsHidden()
+                .accessibilityValue("\(percent) percent")
+                Text("Solid").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 40)
+            .padding(.bottom, Theme.Space.m)
             ReplyBoxPreview(glass: glass, companion: companion)
-                .padding(.bottom, Theme.Space.s)
+                .padding(.bottom, Theme.Space.xs)
         }
     }
 }
 
-/// The stage's dialogue box in miniature: night glass at the chosen strength over a night sky
-/// with her colour and a pale band where her face and hands would be, which is what thin glass
-/// has to hold the words over. Matches `.dialogue` in apps/web/src/styles.css.
+/// The stage's reply pill and message box in miniature: night glass at the chosen strength over a
+/// night sky with her colour and a pale band where her face and hands would be, which is what thin
+/// glass has to hold the words over. Matches `.dialogue` in apps/web/src/styles.css.
 private struct ReplyBoxPreview: View {
     let glass: Double
     let companion: Companion
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            LinearGradient(colors: [Theme.night, Color(hex: 0x1E1B28)], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [companion.glow.opacity(0.55), .clear], center: .init(x: 0.5, y: 0.35), startRadius: 0, endRadius: 170)
-            // Something light behind the box, like her skin or a bright ribbon.
-            Capsule()
-                .fill(Color(hex: 0xF3E6E1).opacity(0.85))
-                .frame(width: 150, height: 54)
-                .offset(x: 70, y: -24)
-                .blur(radius: 6)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(companion.fullName)
-                    .font(.system(.callout, design: .rounded).weight(.bold))
-                    .foregroundStyle(companion.glow)
-                Text("I moved your call to four, and I'll remind you at quarter to.")
-                    .font(.body.weight(.medium))
+        VStack(spacing: 8) {
+            // Her reply.
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(RadialGradient(colors: [companion.glow, companion.glow.opacity(0.55)], center: .top, startRadius: 0, endRadius: 14))
+                    .overlay { Text(companion.initial).font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(Theme.night) }
+                    .frame(width: 20, height: 20)
+                Text("Welcome back. How was today?")
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Theme.moon)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
             .shadow(color: .black.opacity(Self.shadow(glass)), radius: 1.5, y: 1)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .environment(\.colorScheme, .dark)
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Theme.night.opacity(glass))
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.white.opacity(0.12), lineWidth: 1)
-            }
-            .padding(14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background { glassShape(cornerRadius: 14) }
+            // Your message box.
+            Text("Message \(companion.fullName)")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.moon.opacity(0.55))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background { glassShape(cornerRadius: 12) }
         }
-        .frame(height: 150)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(height: 132)
+        .background {
+            ZStack {
+                LinearGradient(colors: [Color(hex: 0x171A23), Color(hex: 0x0D0C13)], startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [companion.glow.opacity(0.5), .clear], center: .init(x: 0.5, y: 0.2), startRadius: 0, endRadius: 170)
+                // Something light behind the glass, like her skin or a bright ribbon.
+                Capsule()
+                    .fill(Color(hex: 0xF3E6E1).opacity(0.85))
+                    .frame(width: 130, height: 46)
+                    .offset(x: 60, y: 22)
+                    .blur(radius: 6)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Preview of the reply box")
+        .accessibilityLabel("Preview of her reply and the message box")
+    }
+
+    private func glassShape(cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return ZStack {
+            shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+            shape.fill(Theme.night.opacity(glass))
+            shape.strokeBorder(.white.opacity(0.12), lineWidth: 1)
+        }
     }
 
     /// The page's text shadow (`TheatreWindowController.replyBoxScript`).

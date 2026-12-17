@@ -240,7 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.titlebarAppearsTransparent = false
             window.toolbarStyle = .unified
             window.title = "Settings"
-            window.setContentSize(NSSize(width: 820, height: 600))
+            // Wide enough for two columns of cards (SettingsColumns); one below about 930.
+            window.setContentSize(NSSize(width: 1060, height: 720))
             window.minSize = NSSize(width: 700, height: 460)
             window.setFrameAutosaveName("NefarithSettings")
             window.center()

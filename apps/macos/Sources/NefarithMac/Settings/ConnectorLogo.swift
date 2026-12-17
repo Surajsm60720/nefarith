@@ -68,8 +68,9 @@ struct ConnectorLogo: View {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
     }
 
+    /// A service with no logo of its own: its symbol, monochrome, in a neutral round badge.
     private var fallback: some View {
-        GlyphTile(symbol: Self.symbol(symbol), tint: ConnectorCategory(category).tint, scale: 0.5, size: size)
+        RowBadge(symbol: Self.symbol(symbol), size: size)
     }
 
     private func neutralTile(_ image: NSImage, inset: CGFloat) -> some View {

@@ -21,16 +21,18 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
+    /// A plain SF Symbol, drawn monochrome: no coloured tiles. Where the iPhone app has the same
+    /// row it's the iPhone's symbol (speaker.wave.2 for Voice, iphone); the rest are the Mac's own.
     var symbol: String {
         switch self {
-        case .general: "gearshape.fill"
+        case .general: "gearshape"
         case .chat: "bubble.left.and.text.bubble.right.fill"
-        case .voice: "waveform"
+        case .voice: "speaker.wave.2"
         case .shortcuts: "command"
         case .permissions: "hand.raised.fill"
-        case .connectors: "cable.connector"
+        case .connectors: "powerplug"
         case .phones: "iphone"
-        case .appearance: "paintbrush.fill"
+        case .appearance: "circle.lefthalf.filled"
         case .services: "server.rack"
         case .setup: "questionmark.circle.fill"
         }
@@ -49,35 +51,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .appearance: "Light or dark, and how they show what they're doing."
         case .services: "The hub and voices running on this Mac."
         case .setup: "The guide, the setup tour, and a check of your Mac."
-        }
-    }
-
-    /// The tile colour: System Settings' hues, each taken a touch deeper and cooler so the
-    /// set sits on the night sky as one family (appearance is Nef's teal).
-    var tint: Color {
-        switch self {
-        case .general: Color(hex: 0x76718A)
-        case .chat: Color(hex: 0x5D5AE0)
-        case .voice: Color(hex: 0xDC5579)
-        case .shortcuts: Color(hex: 0x3A80E2)
-        case .permissions: Color(hex: 0xE5852C)
-        case .connectors: Color(hex: 0xC99A1E)
-        case .phones: Color(hex: 0x2F8FC4)
-        case .appearance: Color(hex: 0x1F9D94)
-        case .services: Color(hex: 0x34A562)
-        case .setup: Color(hex: 0x9160E0)
-        }
-    }
-
-    /// Optical size of the symbol inside its tile: wide symbols run smaller so every tile
-    /// reads at the same weight.
-    var glyphScale: CGFloat {
-        switch self {
-        case .chat: 0.46
-        case .services: 0.5
-        case .shortcuts, .permissions, .connectors: 0.54
-        case .phones: 0.62
-        default: 0.56
         }
     }
 }
@@ -138,7 +111,7 @@ struct SettingsView: View {
         NavigationSplitView {
             SettingsSidebar()
                 .safeAreaInset(edge: .top, spacing: Theme.Space.m) { SidebarBrand() }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
         } detail: {
             SwipeStage {
                 ScrollView {
@@ -166,6 +139,8 @@ struct SettingsView: View {
         }
         // One sky behind the sidebar and the pane, so the window reads as one piece.
         .background { NightBackdrop(companion: model.onStage).ignoresSafeArea() }
+        // Prominent buttons and sliders in her teal, not the system accent.
+        .tint(Theme.herControl)
         .task(id: model.profile.revision) {
             // Owner edits to name, birthday, phrases or names reach the hub's memories 1.5 s after
             // typing stops: each keystroke restarts the wait. The send itself isn't cut short by a
@@ -193,17 +168,24 @@ struct SettingsView: View {
     }
 }
 
-/// A pane's column: centred, at most 560 points wide.
+/// A pane's content, centred: one column up to 620 points, or two once the window has room
+/// (`SettingsColumns`), up to about 1180 so a full-screen window still reads as columns, not a
+/// stretched line. Tells the pane which it got (`settingsWide`).
 private struct PaneColumn<Content: View>: View {
     @ViewBuilder let content: Content
+    @State private var width: CGFloat = 0
 
     var body: some View {
+        let inner = max(0, width - Theme.Space.xl * 2)
+        let wide = SettingsColumns.isWide(min(inner, SettingsColumns.maxWide))
         VStack(alignment: .leading, spacing: Theme.Space.xl) { content }
-            .frame(maxWidth: 560, alignment: .leading)
+            .environment(\.settingsWide, wide)
+            .frame(maxWidth: wide ? SettingsColumns.maxWide : SettingsColumns.maxNarrow, alignment: .leading)
             .padding(.horizontal, Theme.Space.xl)
             .padding(.top, Theme.Space.l)
             .padding(.bottom, Theme.Space.xxl)
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
     }
 }
 
@@ -212,7 +194,7 @@ private struct PaneColumn<Content: View>: View {
 /// behaviour: Tab focuses it, the arrows, Home and End move the selection, and typing a
 /// letter jumps to the first section that starts with it. VoiceOver reads each row as a
 /// button and the current one as selected.
-private struct SettingsSidebar: View {
+struct SettingsSidebar: View {
     @Environment(AppModel.self) private var model
     @Environment(SettingsNavigation.self) private var nav
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -227,7 +209,6 @@ private struct SettingsSidebar: View {
                         section: section,
                         selected: nav.selection == section,
                         emphasized: focused,
-                        companion: model.onStage,
                         highlight: highlight
                     ) {
                         select(section)
@@ -283,14 +264,13 @@ private struct SettingsSidebar: View {
     }
 }
 
-/// One section in the sidebar: tile and title, a hover wash, and when selected a pane of glass
-/// in her colour that slides from row to row. Brighter while the sidebar has keyboard focus,
-/// like a list's selection in the key window.
+/// One section in the sidebar: its symbol, plain and monochrome, and its title; a hover wash; and
+/// when selected a pane of glass in her teal that slides from row to row, with the symbol lit in
+/// it. Brighter while the sidebar has keyboard focus, like a list's selection in the key window.
 private struct SidebarRow: View {
     let section: SettingsSection
     let selected: Bool
     let emphasized: Bool
-    let companion: Companion
     let highlight: Namespace.ID
     let action: () -> Void
 
@@ -300,25 +280,29 @@ private struct SidebarRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                SectionTile(section: section, size: 22)
+            HStack(spacing: 10) {
+                Image(systemName: section.symbol)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(selected ? AnyShapeStyle(Theme.her(colorScheme)) : AnyShapeStyle(.secondary))
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
                 Text(section.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 13, weight: selected ? .medium : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
             .frame(height: 32)
             .background {
                 if selected {
                     selection.matchedGeometryEffect(id: "selection", in: highlight)
                 } else if hovering {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05))
                 }
             }
-            .contentShape(.rect(cornerRadius: 9))
+            .contentShape(.rect(cornerRadius: 8))
         }
         .buttonStyle(SidebarPress())
         .focusable(false)
@@ -332,18 +316,15 @@ private struct SidebarRow: View {
     private var selection: some View {
         let dark = colorScheme == .dark
         let high = contrast == .increased
-        let tint = dark ? companion.glow : companion.accent
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        let fill = high ? 0.26 : (dark ? (emphasized ? 0.2 : 0.13) : (emphasized ? 0.13 : 0.08))
+        let tint = Theme.her(colorScheme)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let fill = high ? 0.26 : (dark ? (emphasized ? 0.2 : 0.14) : (emphasized ? 0.15 : 0.1))
         return ZStack {
             shape.fill(tint.opacity(fill))
-            // Light along the top edge: the highlight reads as glass, not paint.
-            shape.fill(LinearGradient(colors: [.white.opacity(dark ? 0.07 : 0.45), .white.opacity(0)], startPoint: .top, endPoint: .center))
             shape.strokeBorder(
-                high ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(emphasized ? 0.42 : 0.24)),
-                lineWidth: high ? 1 : 0.75)
+                high ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(dark ? (emphasized ? 0.45 : 0.28) : (emphasized ? 0.3 : 0.18))),
+                lineWidth: high ? 1 : 0.5)
         }
-        .shadow(color: tint.opacity(dark && emphasized ? 0.18 : 0), radius: 6, y: 1)
     }
 }
 
@@ -356,76 +337,93 @@ private struct SidebarPress: ButtonStyle {
     }
 }
 
-/// The coloured square behind a section's symbol, as System Settings draws them: a lit
-/// gradient, a hairline catching the light at the top, and a soft contact shadow.
-private struct SectionTile: View {
-    let section: SettingsSection
-    var size: CGFloat = 22
-
-    var body: some View {
-        GlyphTile(symbol: section.symbol, tint: section.tint, scale: section.glyphScale, size: size)
-    }
-}
-
-/// The pane's title with its tile and one line on what's there, over the night sky.
+/// The pane's title with its symbol in her teal and one line on what's there, over the night sky.
 private struct PaneHeader: View {
     let section: SettingsSection
 
     var body: some View {
-        HStack(spacing: Theme.Space.m) {
-            SectionTile(section: section, size: 40)
-                .shadow(color: section.tint.opacity(0.35), radius: 8, y: 3)
+        PaneTitle(symbol: section.symbol, title: section.title, subtitle: section.subtitle)
+            .id(section)
+            .transition(.opacity)
+    }
+}
+
+/// A page's title: a plain symbol in her teal, the title, and one line under it. Panes and the pages
+/// inside Connections use it.
+struct PaneTitle: View {
+    let symbol: String
+    let title: String
+    let subtitle: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Theme.Space.m) {
+            Image(systemName: symbol)
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(Theme.her(colorScheme))
+                .frame(width: 36)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(section.title)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                Text(title)
+                    .font(.system(size: 22, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
-                Text(section.subtitle)
+                Text(subtitle)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, Theme.Space.xs)
-        .id(section)
-        .transition(.opacity)
     }
 }
 
-/// The brand at the top of the sidebar: the bubble on a night tile lit from above in her
-/// colour, the wordmark, and who's here with a dot in her colour.
-private struct SidebarBrand: View {
+/// Who's here, at the top of the sidebar: her mark on a night disc lit from above in her colour,
+/// "Nefarith is here", and whether the hub and voices are running.
+struct SidebarBrand: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let her = model.onStage
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         HStack(spacing: 10) {
             ZStack {
-                shape.fill(LinearGradient(colors: [Theme.nightRaised, Theme.night], startPoint: .top, endPoint: .bottom))
+                Circle().fill(LinearGradient(colors: [Theme.nightRaised, Theme.night], startPoint: .top, endPoint: .bottom))
                 // Her light rising behind the bubble.
-                shape.fill(RadialGradient(colors: [her.glow.opacity(0.35), her.glow.opacity(0)], center: .top, startRadius: 0, endRadius: 26))
-                BrandMark().padding(7)
-                shape.strokeBorder(
+                Circle().fill(RadialGradient(colors: [her.glow.opacity(0.4), her.glow.opacity(0)], center: .top, startRadius: 0, endRadius: 24))
+                BrandMark().padding(8)
+                Circle().strokeBorder(
                     LinearGradient(colors: [her.glow.opacity(contrast == .increased ? 0.9 : 0.5), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom),
                     lineWidth: 0.75)
             }
             .frame(width: 34, height: 34)
-            .shadow(color: her.glow.opacity(0.22), radius: 6, y: 2)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Nefarith")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .tracking(0.2)
-                HStack(spacing: 5) {
-                    Circle().fill(her.glow).frame(width: 6, height: 6)
-                    Text("\(her.fullName) is here").font(.caption).foregroundStyle(.secondary)
-                }
+                Text("\(her.fullName) is here")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text(servicesLine)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.top, Theme.Space.xs)
+        .padding(.bottom, Theme.Space.xs)
         .animation(.easeInOut(duration: 0.4), value: her)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The hub and voices in a few words, as the menu bar popover says them.
+    private var servicesLine: String {
+        let hub = model.services.hub, voice = model.services.voice
+        if hub == .starting || voice == .starting { return "Starting…" }
+        switch (hub.isUp, voice.isUp) {
+        case (true, true): return "Hub and voices running"
+        case (true, false): return "Hub running, voices off"
+        case (false, true): return "Voices running, hub off"
+        case (false, false): return "Hub and voices off"
+        }
     }
 }
 
@@ -440,8 +438,9 @@ private struct GeneralPane: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        SettingsColumns {
             AtAGlance()
+                .settingsColumn(.span)
 
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 SectionHeader("About you")
@@ -455,43 +454,43 @@ private struct GeneralPane: View {
             }
 
             LanguagePanel()
+                .settingsColumn(.trailing)
 
             SettingsCard(title: "Startup", footer: loginError) {
                 CardRow {
-                    Text("Open at login")
+                    BadgeLabel(symbol: "power", title: "Open at login")
                 } trailing: {
                     Toggle("Open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Show in Dock")
-                        Text("When off, Nefarith lives in the menu bar.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "dock.rectangle", title: "Show in Dock", detail: "When off, Nefarith lives in the menu bar.")
                 } trailing: {
                     Toggle("Show in Dock", isOn: $prefs.showInDock).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Start the hub and voices with Nefarith")
-                        Text("Turn off if you run them yourself with npm run dev.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "server.rack", title: "Start the hub and voices with Nefarith", detail: "Turn off if you run them yourself with npm run dev.")
                 } trailing: {
                     Toggle("Start services", isOn: $prefs.superviseServices).labelsHidden().toggleStyle(.flow)
                 }
             }
+            .settingsColumn(.trailing)
 
             SettingsCard(title: "Nefarith folder") {
                 CardRow(divider: false) {
-                    Text(model.repo?.path(percentEncoded: false) ?? "Not found")
-                        .font(.callout)
-                        .foregroundStyle(model.repo == nil ? .red : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    HStack(spacing: Theme.Space.m) {
+                        RowBadge(symbol: "folder")
+                        Text(model.repo?.path(percentEncoded: false) ?? "Not found")
+                            .font(.callout)
+                            .foregroundStyle(model.repo == nil ? .red : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
                 } trailing: {
                     Button("Choose…", action: chooseFolder)
                 }
             }
+            .settingsColumn(.trailing)
         }
         .onChange(of: launchAtLogin) { loginError = LaunchAtLogin.set(launchAtLogin) }
     }
@@ -516,25 +515,33 @@ private struct AtAGlance: View {
     @Environment(AppModel.self) private var model
     @Environment(SettingsNavigation.self) private var nav
 
+    @Environment(\.settingsWide) private var wide
+
     var body: some View {
+        // Two by two in one column; four across once there's room for two.
         Grid(horizontalSpacing: Theme.Space.s, verticalSpacing: Theme.Space.s) {
-            GridRow {
-                tile(.chat, "Chat", chatState)
-                tile(.voice, "Voice", voiceState)
-            }
-            GridRow {
-                tile(.shortcuts, "Talk shortcut", model.prefs.talkShortcutEnabled ? model.prefs.talkShortcut.displayString : "Off")
-                tile(.appearance, "Appearance", model.prefs.appearance.title)
+            if wide {
+                GridRow { chat; voice; talk; appearance }
+            } else {
+                GridRow { chat; voice }
+                GridRow { talk; appearance }
             }
         }
     }
+
+    private var chat: some View { tile(.chat, "Chat", chatState) }
+    private var voice: some View { tile(.voice, "Voice", voiceState) }
+    private var talk: some View {
+        tile(.shortcuts, "Talk shortcut", model.prefs.talkShortcutEnabled ? model.prefs.talkShortcut.displayString : "Off")
+    }
+    private var appearance: some View { tile(.appearance, "Appearance", model.prefs.appearance.title) }
 
     private func tile(_ section: SettingsSection, _ title: String, _ value: String) -> some View {
         Button {
             nav.show(section)
         } label: {
             HStack(spacing: Theme.Space.m) {
-                SectionTile(section: section, size: 28)
+                RowBadge(symbol: section.symbol, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.callout.weight(.medium))
                     Text(value).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -587,19 +594,12 @@ struct TalkOverCard: View {
             footer: "With headphones the mic can't hear her. On the Mac's speakers, Apple's echo cancelling keeps her own voice from stopping her, and may lower other apps' sound a little while she talks. If she stops on her own, turn speakers off."
         ) {
             CardRow {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Talk over her to interrupt")
-                    Text("Start talking while she speaks: she goes quiet, listens, and answers what you said.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                BadgeLabel(symbol: "waveform", title: "Talk over her to interrupt", detail: "Start talking while she speaks: she goes quiet, listens, and answers what you said.")
             } trailing: {
                 Toggle("Talk over her to interrupt", isOn: $prefs.talkOver).labelsHidden().toggleStyle(.flow)
             }
             CardRow(divider: false) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("On the Mac's speakers too")
-                    Text("Without headphones.").font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "speaker.wave.2", title: "On the Mac's speakers too", detail: "Without headphones.")
             } trailing: {
                 Toggle("On the Mac's speakers too", isOn: $prefs.talkOverSpeakers).labelsHidden().toggleStyle(.flow)
                     .disabled(!prefs.talkOver)
@@ -615,23 +615,23 @@ private struct VoicePane: View {
     @State private var pendingSpeech: HubSettings.PendingSpeech?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        SettingsColumns {
             if let pendingSpeech {
                 PendingSpeechCard(pending: pendingSpeech) {
                     let next = (try? await SharedSettings.fetch())?.speechPending
                     withAnimation(Theme.settle) { self.pendingSpeech = next }
                 }
                 .transition(.opacity)
+                .settingsColumn(.span)
             }
             VoicesPanel()
+            // Replies, saved speech, talk or type, and conversation: the right-hand column.
             SpeechPanel(showsCache: true)
+                .settingsColumn(.trailing)
             TalkOverCard()
             SettingsCard(title: "Speech recognition", footer: "Speech is turned into text on this Mac by Qwen3-ASR. Audio isn't kept.") {
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Status")
-                        Text(sttDetail).font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "mic.fill", title: "Status", detail: sttDetail)
                 } trailing: {
                     Button("Restart Voices") { Task { await model.services.restartVoice(repo: model.repo) } }
                         .disabled(model.services.voice == .attached)
@@ -662,13 +662,10 @@ private struct ServicesPane: View {
     let actions: AppDelegate
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        SettingsColumns {
             SettingsCard(title: "Running on this Mac", footer: attachedNote) {
                 CardRow {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Hub")
-                        Text("Chat, memory and the stage. 127.0.0.1:8787").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "server.rack", title: "Hub", detail: "Chat, memory and the stage. 127.0.0.1:8787")
                 } trailing: {
                     HStack {
                         StatusLabel(model.services.hub)
@@ -677,10 +674,7 @@ private struct ServicesPane: View {
                     }
                 }
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Voices")
-                        Text("Speech and recognition. 127.0.0.1:8792").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "waveform", title: "Voices", detail: "Speech and recognition. 127.0.0.1:8792")
                 } trailing: {
                     HStack {
                         StatusLabel(model.services.voice)
@@ -691,19 +685,17 @@ private struct ServicesPane: View {
             }
             SettingsCard(title: "Troubleshooting") {
                 CardRow {
-                    Text("Logs")
+                    BadgeLabel(symbol: "doc.text", title: "Logs")
                 } trailing: {
                     Button("Show in Finder") { NSWorkspace.shared.open(ManagedProcess.logsDirectory) }
                 }
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Rebuild the stage")
-                        Text("After updating Nefarith, so the window shows the latest page.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "hammer", title: "Rebuild the stage", detail: "After updating Nefarith, so the window shows the latest page.")
                 } trailing: {
                     Button("Rebuild") { rebuild() }
                 }
             }
+            .settingsColumn(.trailing)
         }
     }
 
@@ -732,21 +724,15 @@ private struct SetupHelpPane: View {
     @State private var confirmSetup = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        SettingsColumns {
             SettingsCard {
                 CardRow {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Quick guide")
-                        Text("A short tour of where things are.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "book", title: "Quick guide", detail: "A short tour of where things are.")
                 } trailing: {
                     Button("Show Guide") { actions.showGuide() }
                 }
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Setup tour")
-                        Text("Walk through setup again. Your keys, voices and memories stay.").font(.caption).foregroundStyle(.secondary)
-                    }
+                    BadgeLabel(symbol: "arrow.counterclockwise", title: "Setup tour", detail: "Walk through setup again. Your keys, voices and memories stay.")
                 } trailing: {
                     Button("Run Setup Again…") { confirmSetup = true }
                         .confirmationDialog("Run setup again?", isPresented: $confirmSetup) {
@@ -756,16 +742,19 @@ private struct SetupHelpPane: View {
                         }
                 }
             }
-            SettingsCard(title: "Your Mac") {
-                ForEach(Array(model.machine.items.enumerated()), id: \.element.id) { i, item in
-                    CheckRowView(item: item, last: i == model.machine.items.count - 1, fixing: model.machine.fixing == item.id) {
-                        Task { _ = await model.machine.apply(item, repo: model.repo) }
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                SettingsCard(title: "Your Mac") {
+                    ForEach(Array(model.machine.items.enumerated()), id: \.element.id) { i, item in
+                        CheckRowView(item: item, last: i == model.machine.items.count - 1, fixing: model.machine.fixing == item.id) {
+                            Task { _ = await model.machine.apply(item, repo: model.repo) }
+                        }
                     }
                 }
+                Button("Check Again") { Task { await model.machine.run(repo: model.repo) } }
+                    .buttonStyle(.glass)
+                    .disabled(model.machine.running)
             }
-            Button("Check Again") { Task { await model.machine.run(repo: model.repo) } }
-                .buttonStyle(.glass)
-                .disabled(model.machine.running)
+            .settingsColumn(.trailing)
         }
         .task { if model.machine.items.isEmpty { await model.machine.run(repo: model.repo) } }
     }

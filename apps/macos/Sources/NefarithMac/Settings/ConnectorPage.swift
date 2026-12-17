@@ -12,8 +12,10 @@ struct ConnectorPage: View {
     private var masterOn: Bool { connectors.master?.on ?? false }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // Cards fill whichever column is shorter, in reading order, so neither side sits empty.
+        SettingsColumns {
             header
+                .settingsColumn(.span)
             if let held = connector.held {
                 HeldChangeCard(
                     caption: HeldSource.caption(device: held.device),
@@ -25,22 +27,25 @@ struct ConnectorPage: View {
                     try await connectors.decideHeld(connector, confirm: confirm)
                 }
                 .id(held.at)
+                .settingsColumn(.span)
             }
             if connector.auth.isOAuth {
-                AccountCard(connectors: connectors, connector: connector)
+                AccountCard(connectors: connectors, connector: connector).settingsColumn(.auto)
             }
-            if connector.readsMacCalendar { calendarAccessCard }
-            if let mcp = connector.mcp { McpServerCard(connectors: connectors, connector: connector, mcp: mcp) }
-            else if connector.isFromFile { fromFileCard }
-            if connector.usesFolders { FilesFoldersCard(connectors: connectors, connector: connector) }
-            if let sync = connector.sync { LifeOSFolderCard(connectors: connectors, connector: connector, sync: sync) }
-            if hasSetup { setup }
+            if connector.readsMacCalendar { calendarAccessCard.settingsColumn(.auto) }
+            if let mcp = connector.mcp { McpServerCard(connectors: connectors, connector: connector, mcp: mcp).settingsColumn(.auto) }
+            else if connector.isFromFile { fromFileCard.settingsColumn(.auto) }
+            if connector.usesFolders { FilesFoldersCard(connectors: connectors, connector: connector).settingsColumn(.auto) }
+            if let sync = connector.sync { LifeOSFolderCard(connectors: connectors, connector: connector, sync: sync).settingsColumn(.auto) }
+            if hasSetup { setup.settingsColumn(.auto) }
             if connector.usesMacLocation {
-                WeatherLocationCard(location: connectors.location)
-                WeatherPlacesCard(connectors: connectors, connector: connector)
+                WeatherLocationCard(location: connectors.location).settingsColumn(.auto)
+                WeatherPlacesCard(connectors: connectors, connector: connector).settingsColumn(.auto)
             }
-            if !connector.changes.isEmpty { changesCard }
-            if let mcp = connector.mcp, !mcp.tools.isEmpty { McpToolsCard(connectors: connectors, connector: connector, mcp: mcp) }
+            if !connector.changes.isEmpty { changesCard.settingsColumn(.auto) }
+            if let mcp = connector.mcp, !mcp.tools.isEmpty {
+                McpToolsCard(connectors: connectors, connector: connector, mcp: mcp).settingsColumn(.auto)
+            }
             if !connector.reads.isEmpty && !connector.isMcp {
                 SettingsCard(title: "What she can look up") {
                     ForEach(Array(connector.reads.enumerated()), id: \.element.id) { i, action in
@@ -50,6 +55,7 @@ struct ConnectorPage: View {
                         } trailing: { EmptyView() }
                     }
                 }
+                .settingsColumn(.auto)
             }
             if !connector.changes.isEmpty && !connector.isMcp {
                 SettingsCard(title: "What she can change") {
@@ -67,10 +73,13 @@ struct ConnectorPage: View {
                         }
                     }
                 }
+                .settingsColumn(.auto)
             }
             statusCard
+                .settingsColumn(.auto)
             if let problem = connectors.problem {
                 Text(problem).font(.caption).foregroundStyle(.orange).padding(.horizontal, Theme.Space.xs)
+                    .settingsColumn(.span)
             }
         }
     }
@@ -83,7 +92,7 @@ struct ConnectorPage: View {
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(connector.name)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(size: 22, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
                 Text(connector.blurb)
                     .font(.callout).foregroundStyle(.secondary)

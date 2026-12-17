@@ -15,7 +15,8 @@ struct PhonesPane: View {
     @State private var visible = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // Access and your iPhones on the left; the code to pair one on the right.
+        SettingsColumns {
             accessCard
             if let error {
                 Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -23,8 +24,11 @@ struct PhonesPane: View {
             }
             if access?.isOpen == true, let offer {
                 AddPhoneCard(offer: offer, newCode: { Task { await issue() } })
+                    .settingsColumn(.trailing)
             }
+            // Under access while a code shows on the right; beside it otherwise.
             DevicesCard(devices: devices, failed: { error = $0 }, changed: { Task { await loadDevices() } })
+                .settingsColumn(.auto)
         }
         .background(WindowVisibility(visible: $visible))
         .task(id: model.services.hub.isUp) {
@@ -71,11 +75,7 @@ struct PhonesPane: View {
     private var accessCard: some View {
         SettingsCard(title: "Phone access") {
             CardRow(divider: access?.isOn == true) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Let your iPhone connect")
-                    Text(access?.forced.tailnet == true ? PhoneLink.forcedNote : "Through Tailscale, at home or away.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "iphone", title: "Let your iPhone connect", detail: access?.forced.tailnet == true ? PhoneLink.forcedNote : "Through Tailscale, at home or away.", her: true)
             } trailing: {
                 Toggle("Let your iPhone connect", isOn: Binding(
                     get: { access?.tailnet ?? false },
@@ -85,11 +85,7 @@ struct PhonesPane: View {
             }
             if let access, access.isOn {
                 CardRow(divider: PhoneLink.status(access) != nil) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Also on your home Wi‑Fi")
-                        Text(access.forced.lan ? PhoneLink.forcedNote : PhoneLink.lanNote)
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    BadgeLabel(symbol: "globe", title: "Also on your home Wi‑Fi", detail: access.forced.lan ? PhoneLink.forcedNote : PhoneLink.lanNote)
                 } trailing: {
                     Toggle("Also on your home Wi‑Fi", isOn: Binding(
                         get: { access.lan },
@@ -166,29 +162,17 @@ private struct AddPhoneCard: View {
 
     var body: some View {
         SettingsCard(title: "Add an iPhone", footer: addresses.contains { $0.kind == "tailscale" } ? nil : PhoneLink.noTailscale) {
-            HStack(alignment: .center, spacing: Theme.Space.l) {
-                QRCodeView(text: offer.link, side: 172)
-                VStack(alignment: .leading, spacing: Theme.Space.s) {
-                    Text("Scan this with your iPhone's Camera, or type the code in the Nefarith app.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text(PhoneLink.grouped(offer.code))
-                        .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
-                        .tracking(2)
-                        .textSelection(.enabled)
-                        .accessibilityLabel("Code \(offer.code.map(String.init).joined(separator: " "))")
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let left = (offer.expiry ?? .now).timeIntervalSince(context.date)
-                        Text(left > 0 ? "Works for \(PhoneLink.countdown(left)), once." : "Making a new code…")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    HStack(spacing: Theme.Space.s) {
-                        Button("New Code", action: newCode)
-                        Button(copied ? "Copied" : "Copy Link") { copy() }
-                    }
-                    .buttonStyle(.glass)
-                    .padding(.top, Theme.Space.xs)
+            // The code beside the QR when the column is wide enough, under it when it isn't.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: Theme.Space.l) {
+                    QRCodeView(text: offer.link, side: 172)
+                    codeColumn.frame(minWidth: 210, alignment: .leading)
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    QRCodeView(text: offer.link, side: 172)
+                    codeColumn
+                }
             }
             .padding(.vertical, Theme.Space.m)
             if !addresses.isEmpty {
@@ -201,6 +185,29 @@ private struct AddPhoneCard: View {
                     }
                 }
             }
+        }
+    }
+
+    private var codeColumn: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Text("Scan this with your iPhone's Camera, or type the code in the Nefarith app.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(PhoneLink.grouped(offer.code))
+                .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
+                .tracking(2)
+                .textSelection(.enabled)
+                .accessibilityLabel("Code \(offer.code.map(String.init).joined(separator: " "))")
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let left = (offer.expiry ?? .now).timeIntervalSince(context.date)
+                Text(left > 0 ? "Works for \(PhoneLink.countdown(left)), once." : "Making a new code…")
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            HStack(spacing: Theme.Space.s) {
+                Button("New Code", action: newCode)
+                Button(copied ? "Copied" : "Copy Link") { copy() }
+            }
+            .buttonStyle(.glass)
+            .padding(.top, Theme.Space.xs)
         }
     }
 
@@ -296,7 +303,7 @@ private struct DevicesCard: View {
     private func row(_ device: LinkedDevice, now: Date, divider: Bool) -> some View {
         CardRow(divider: divider) {
             HStack(spacing: Theme.Space.m) {
-                GlyphTile(symbol: device.platform == "ios" ? "iphone" : "globe", tint: SettingsSection.phones.tint, scale: 0.58, size: 26)
+                RowBadge(symbol: device.platform == "ios" ? "iphone" : "globe")
                 VStack(alignment: .leading, spacing: 1) {
                     Text(device.name).lineLimit(1)
                     Text(PhoneLink.detail(device, now: now)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)

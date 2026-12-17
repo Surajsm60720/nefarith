@@ -6,7 +6,8 @@ struct LanguagePanel: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // No stack of its own: the two cards join the stack or column they're in.
+        Group {
             SettingsCard(title: "Replies in", footer: "The EN/JP switch above a chat still changes that chat.") {
                 ChoiceRows(
                     options: ReplyLanguage.allCases,
@@ -19,7 +20,10 @@ struct LanguagePanel: View {
 
             SettingsCard(title: "Time zone", footer: "Reminders and the time of day follow your Mac. Change it in System Settings › General › Date & Time.") {
                 CardRow(divider: false) {
-                    Text(zoneName)
+                    HStack(spacing: Theme.Space.m) {
+                        RowBadge(symbol: "clock")
+                        Text(zoneName)
+                    }
                 } trailing: {
                     Text(zoneDetail)
                         .font(.callout)

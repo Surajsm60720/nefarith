@@ -309,6 +309,146 @@ struct SectionHeader: View {
     }
 }
 
+/// A row's symbol, as the iPhone's settings rows draw it: the plain SF Symbol, monochrome, in a
+/// neutral round badge. `her` lights it in her teal, for the one row a pane is about.
+struct RowBadge: View {
+    let symbol: String
+    var her = false
+    var size: CGFloat = 28
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let dark = scheme == .dark
+        let teal = Theme.her(scheme)
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .medium))
+            .foregroundStyle(her ? AnyShapeStyle(teal) : AnyShapeStyle(.secondary))
+            .frame(width: size, height: size)
+            .background {
+                Circle().fill(her ? teal.opacity(dark ? 0.2 : 0.12) : Color.primary.opacity(dark ? 0.1 : 0.06))
+            }
+            .overlay {
+                if contrast == .increased { Circle().strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.5) }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// A badge, then a title with a line under it: the leading half of most Settings rows.
+struct BadgeLabel: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+    var her = false
+
+    var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            RowBadge(symbol: symbol, her: her)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Columns
+
+/// Which column of a Settings pane a card sits in once the window is wide enough for two.
+/// Narrow, every card stacks in the order written, so write them in reading order.
+enum SettingsColumn: Sendable {
+    case leading, trailing
+    /// Across both columns, below whatever is above it in either.
+    case span
+    /// Whichever column is shorter at this point (the left on a tie), for a page whose cards vary.
+    case auto
+}
+
+private struct SettingsColumnKey: LayoutValueKey {
+    static let defaultValue = SettingsColumn.leading
+}
+
+extension View {
+    /// Puts this card in a column of the enclosing `SettingsColumns`. Ignored by any other stack,
+    /// so a panel shared with setup reads the same there.
+    func settingsColumn(_ column: SettingsColumn) -> some View {
+        layoutValue(key: SettingsColumnKey.self, value: column)
+    }
+}
+
+extension EnvironmentValues {
+    /// The pane has room for two columns (set by Settings' pane column). Lets a pane show a
+    /// detail beside its list instead of under it.
+    @Entry var settingsWide = false
+}
+
+/// A Settings pane's cards in two columns when there's room, one when there isn't. A layout, not
+/// an `if`, so a card keeps its state as the window crosses the line. Cards keep the order they
+/// were written in within their column; `.settingsColumn` picks the column.
+struct SettingsColumns: Layout {
+    var spacing: CGFloat = Theme.Space.l
+
+    static let gap: CGFloat = 24
+    /// The narrowest a column gets before the pane falls back to one.
+    static let minColumn: CGFloat = 330
+    /// The widest a pane's content gets: two columns of about 580.
+    static let maxWide: CGFloat = 1184
+    static let maxNarrow: CGFloat = 620
+
+    static func isWide(_ width: CGFloat) -> Bool { width >= minColumn * 2 + gap }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Self.maxNarrow
+        return arrange(width: width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let placed = arrange(width: bounds.width, subviews: subviews)
+        for (subview, frame) in zip(subviews, placed.frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        let wide = Self.isWide(width)
+        let column = wide ? ((width - Self.gap) / 2).rounded(.down) : width
+        // The bottom of each column so far, and whether anything is in it yet.
+        var bottom: [CGFloat] = [0, 0]
+        var used = [false, false]
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+        for subview in subviews {
+            var place = wide ? subview[SettingsColumnKey.self] : .span
+            if place == .auto { place = bottom[1] < bottom[0] ? .trailing : .leading }
+            switch place {
+            case .span:
+                let top = max(bottom[0], bottom[1]) + (used[0] || used[1] ? spacing : 0)
+                let height = subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+                frames.append(CGRect(x: 0, y: top, width: width, height: height))
+                if height > 0 {
+                    bottom = [top + height, top + height]
+                    used = [true, true]
+                }
+            case .leading, .trailing, .auto:
+                let i = place == .leading ? 0 : 1
+                let top = bottom[i] + (used[i] ? spacing : 0)
+                let height = subview.sizeThatFits(ProposedViewSize(width: column, height: nil)).height
+                frames.append(CGRect(x: i == 0 ? 0 : width - column, y: top, width: column, height: height))
+                if height > 0 {
+                    bottom[i] = top + height
+                    used[i] = true
+                }
+            }
+        }
+        return (frames, CGSize(width: width, height: max(bottom[0], bottom[1])))
+    }
+}
+
 /// A row inside a SettingsCard with a hairline between rows.
 struct CardRow<Leading: View, Trailing: View>: View {
     var divider = true

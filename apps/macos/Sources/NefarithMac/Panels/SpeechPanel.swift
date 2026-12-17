@@ -19,14 +19,12 @@ struct SpeechPanel: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // No stack of its own: the cards join the stack they're in, so Settings › Voice can put
+        // them in a column and setup's step lists them as before.
+        Group {
             SettingsCard(title: "Replies", footer: "For every device that opens Nefarith. The Voice button above the chat can turn it off for now.") {
                 CardRow(divider: false) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Speak replies out loud")
-                        Text("When off, replies show as text and you can play any of them.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    BadgeLabel(symbol: "speaker.wave.2", title: "Speak replies out loud", detail: "When off, replies show as text and you can play any of them.")
                 } trailing: {
                     Toggle("Speak replies out loud", isOn: Binding(
                         get: { prefs.speakReplies ?? true },

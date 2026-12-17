@@ -7,7 +7,8 @@ struct ShortcutsPanel: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // Keys on the left; what you say on the right.
+        SettingsColumns {
             SettingsCard(title: "Talk", footer: refusedText) {
                 CardRow(divider: false) {
                     Toggle(isOn: $prefs.talkShortcutEnabled) {
@@ -27,6 +28,7 @@ struct ShortcutsPanel: View {
             }
 
             WakePhraseCard()
+                .settingsColumn(.trailing)
 
             SettingsCard(title: "Call someone in", footer: "Opens Nefarith with her on stage and starts listening.") {
                 ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
@@ -44,8 +46,8 @@ struct ShortcutsPanel: View {
             }
 
             if showVoiceCommands {
-                ShortNamesCard()
-                VoiceCommandsCard()
+                ShortNamesCard().settingsColumn(.trailing)
+                VoiceCommandsCard().settingsColumn(.trailing)
             }
         }
     }

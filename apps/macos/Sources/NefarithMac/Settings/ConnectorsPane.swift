@@ -129,7 +129,8 @@ private struct ConnectionsRoot: View {
     @State private var pendingMaster: HubSettings.PendingSwitch?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        // The switch on the left, the way into the list on the right.
+        SettingsColumns {
             if let pendingMaster {
                 PendingSwitchCard(setting: "connectors", pending: pendingMaster) {
                     await connectors.refresh()
@@ -138,6 +139,7 @@ private struct ConnectionsRoot: View {
                     withAnimation(Theme.settle) { self.pendingMaster = next }
                 }
                 .transition(.opacity)
+                .settingsColumn(.span)
             }
             masterCard
             switch connectors.load {
@@ -151,17 +153,11 @@ private struct ConnectionsRoot: View {
                         }
                     } trailing: { EmptyView() }
                 }
+                .settingsColumn(.trailing)
             default:
                 SettingsCard {
                     DrillRow(divider: false, action: open) {
-                        HStack(spacing: Theme.Space.m) {
-                            GlyphTile(symbol: SettingsSection.connectors.symbol, tint: SettingsSection.connectors.tint, scale: SettingsSection.connectors.glyphScale, size: 28)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Connectors")
-                                Text("Services they can read from, and the accounts you sign in with.")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+                        BadgeLabel(symbol: SettingsSection.connectors.symbol, title: "Connectors", detail: "Services they can read from, and the accounts you sign in with.", her: true)
                     } trailing: {
                         if let list = connectors.list {
                             Text("\(list.onCount) on").foregroundStyle(.secondary)
@@ -171,9 +167,11 @@ private struct ConnectionsRoot: View {
                     }
                     .accessibilityLabel("Connectors, \(connectors.list.map { "\($0.onCount) on" } ?? "loading")")
                 }
+                .settingsColumn(.trailing)
             }
             if let problem = connectors.problem {
                 Text(problem).font(.caption).foregroundStyle(.orange).padding(.horizontal, Theme.Space.xs)
+                    .settingsColumn(.span)
             }
         }
         .watchHubSettings { settings in
@@ -185,11 +183,7 @@ private struct ConnectionsRoot: View {
         let state = connectors.master
         return SettingsCard(footer: "Tokens and sign-ins are kept in your Keychain. Nefarith never shows them again.") {
             CardRow(divider: false) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Let them use connectors")
-                    Text(state?.note ?? "Needs the hub.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                BadgeLabel(symbol: "switch.2", title: "Let them use connectors", detail: state?.note ?? "Needs the hub.")
             } trailing: {
                 Toggle(
                     "Let them use connectors",
@@ -212,29 +206,23 @@ private struct ConnectorsListPage: View {
     let open: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
-            HStack(spacing: Theme.Space.m) {
-                GlyphTile(symbol: SettingsSection.connectors.symbol, tint: SettingsSection.connectors.tint, scale: SettingsSection.connectors.glyphScale, size: 40)
-                    .shadow(color: SettingsSection.connectors.tint.opacity(0.35), radius: 8, y: 3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Connectors")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Each one stays off until you turn it on.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, Theme.Space.xs)
+        // Kinds of connector down two columns, balanced by how many rows each holds.
+        SettingsColumns {
+            PaneTitle(symbol: SettingsSection.connectors.symbol, title: "Connectors", subtitle: "Each one stays off until you turn it on.")
+                .settingsColumn(.span)
 
             if connectors.master?.on == false {
                 Text("Connectors are turned off. Turn them on in Connections.")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
+                    .settingsColumn(.span)
             }
 
             switch connectors.load {
             case .loaded:
-                if let list = connectors.list, !list.connectors.isEmpty {
-                    ForEach(ConnectorCategory.grouped(list.connectors), id: \.category) { group in
+                let groups = connectors.list.map { ConnectorCategory.grouped($0.connectors) } ?? []
+                let columns = ConnectorColumns.assign(groups.map(\.connectors.count))
+                if !groups.isEmpty {
+                    ForEach(Array(groups.enumerated()), id: \.element.category) { index, group in
                         SettingsCard(title: group.category.title) {
                             ForEach(Array(group.connectors.enumerated()), id: \.element.id) { i, connector in
                                 ConnectorListRow(connectors: connectors, connector: connector, divider: i < group.connectors.count - 1) {
@@ -242,19 +230,40 @@ private struct ConnectorsListPage: View {
                                 }
                             }
                         }
+                        .settingsColumn(columns.groups[index])
                     }
                 } else {
                     Text("The hub has no connectors yet.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
                 }
                 AddMcpServerCard(connectors: connectors, open: open)
+                    .settingsColumn(columns.next)
                 AddFromFileCard(connectors: connectors, open: open)
+                    .settingsColumn(columns.next)
             case .unreachable:
                 Text("The hub isn't running. Connectors show up here once it is.")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
+                    .settingsColumn(.span)
             case .idle, .loading:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    .settingsColumn(.span)
             }
         }
+    }
+}
+
+/// Which column each kind of connector goes in: the next kind goes to the column with fewer rows so
+/// far (ties to the left), so the two columns end about level; `next` is where the add cards go.
+enum ConnectorColumns {
+    nonisolated static func assign(_ rows: [Int]) -> (groups: [SettingsColumn], next: SettingsColumn) {
+        var total = [0, 0]
+        var groups: [SettingsColumn] = []
+        for count in rows {
+            // A card's title and padding weigh about one row.
+            let i = total[1] < total[0] ? 1 : 0
+            total[i] += count + 1
+            groups.append(i == 0 ? .leading : .trailing)
+        }
+        return (groups, total[1] < total[0] ? .trailing : .leading)
     }
 }
 
@@ -536,52 +545,6 @@ struct DrillRow<Leading: View, Trailing: View>: View {
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             if divider { Divider() }
-        }
-    }
-}
-
-/// A symbol on a lit coloured square, the way System Settings draws its tiles.
-struct GlyphTile: View {
-    let symbol: String
-    let tint: Color
-    var scale: CGFloat = 0.56
-    var size: CGFloat = 22
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        Image(systemName: symbol)
-            .font(.system(size: size * scale, weight: .semibold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
-            .frame(width: size, height: size)
-            .background {
-                shape.fill(LinearGradient(
-                    colors: [tint.mix(with: .white, by: 0.18), tint, tint.mix(with: .black, by: 0.12)],
-                    startPoint: .top, endPoint: .bottom))
-            }
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.08), .black.opacity(0.12)], startPoint: .top, endPoint: .bottom),
-                    lineWidth: contrast == .increased ? 1 : 0.5)
-            }
-            .shadow(color: .black.opacity(0.16), radius: size * 0.04, y: size * 0.03)
-            .accessibilityHidden(true)
-    }
-}
-
-extension ConnectorCategory {
-    /// The tile colour, in the same deeper, cooler family as the Settings tiles.
-    var tint: Color {
-        switch self {
-        case .system: Color(hex: 0x5F7894)
-        case .media: Color(hex: 0xDC5579)
-        case .coding: Color(hex: 0x45424F)
-        case .homelab: Color(hex: 0x34A562)
-        case .mail: Color(hex: 0x3A80E2)
-        case .calendar: Color(hex: 0xE0533D)
-        case .day: Color(hex: 0x3A93C8)
-        case .other: Color(hex: 0x9160E0)
         }
     }
 }
