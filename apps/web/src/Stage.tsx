@@ -1,4 +1,7 @@
 import { Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Face } from "./faces.tsx";
+import type { StageHover } from "./Live2DStage.tsx";
+import { hintHover, hintPatted, readHint } from "./touchHint.ts";
 import type { CastAgent } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
 import { PresenceMark } from "./PresenceMark.tsx";
@@ -13,6 +16,40 @@ import { dialogueView } from "./stageSteps.ts";
 import type { StageTouch } from "./stageTouch.ts";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
+
+/** Where the touch hint sits (stage px) while it shows: just right of where the pointer came onto her. */
+type HintAt = { x: number; y: number };
+
+/**
+ * The touch hint: on the first 3 times the pointer comes onto her, or until the first pat, then
+ * never again on this device (touchHint.ts). No light on her, no outline: only the hint and the
+ * pointer becoming a hand.
+ */
+function useTouchHint(stage: RefObject<HTMLElement | null>) {
+  const [at, setAt] = useState<HintAt | null>(null);
+  const state = useRef(readHint());
+  /** The pointer is on her now: moving from one part of her to another, or a press, is the same visit. */
+  const visiting = useRef(false);
+  const onHover = (hover: StageHover) => {
+    if (hover.kind === "pat") {
+      state.current = hintPatted(state.current);
+      setAt(null);
+      return;
+    }
+    if (hover.kind === "off" || hover.kind === "press") {
+      if (hover.kind === "off") visiting.current = false;
+      setAt(null);
+      return;
+    }
+    if (visiting.current) return;
+    visiting.current = true;
+    const step = hintHover(state.current);
+    state.current = step.state;
+    const box = stage.current?.getBoundingClientRect();
+    if (step.show && box) setAt({ x: hover.x - box.left, y: hover.y - box.top });
+  };
+  return { at, onHover };
+}
 
 /** Out of sight this long (the window closed or hidden, or another app's window over it), her model is freed until the stage is seen again. */
 const RELEASE_HIDDEN_MS = 2 * 60_000;
@@ -200,6 +237,7 @@ export function Stage({
   const frontRef = useRef<HTMLDivElement>(null);
   useFreeSpace(ownStage, frontRef, modelOff);
   useBleed(ownStage, figure === "2d" && !modelOff);
+  const hint = useTouchHint(ownStage);
   const setStage = (el: HTMLElement | null) => {
     ownStage.current = el;
     if (stageRef) (stageRef as { current: HTMLElement | null }).current = el;
@@ -233,6 +271,7 @@ export function Stage({
                 onStatus={onStageStatus}
                 onTouch={onTouch}
                 onGesture={onGesture}
+                onHover={hint.onHover}
                 releaseHiddenMs={RELEASE_HIDDEN_MS}
                 smooth
               />
@@ -242,6 +281,12 @@ export function Stage({
           ) : null}
         </StageBoundary>
       </div>
+
+      {hint.at ? (
+        <p className="touch-hint" role="note" style={{ left: hint.at.x, top: hint.at.y }}>
+          Click to tap. Hold and move to pat.
+        </p>
+      ) : null}
 
       <div className="stage-front" ref={frontRef}>
         {notes}
@@ -287,11 +332,10 @@ export function Stage({
             ) : null}
           </p>
         ) : null}
-        <div className="dialogue" aria-live={announce ? "polite" : "off"}>
-          <p className="nameplate">
-            {agent ? <PresenceMark phase={phase} level={level} tint={glowFor(agent.id, agent.accent)} className="nameplate-mark" /> : null}
-            <span>{agent?.displayName ?? "Nefarith"}</span>
-          </p>
+        <div className="dialogue" data-phase={phase} aria-live={announce ? "polite" : "off"}>
+          {agent ? <Face agent={agent} size={38} className="dialogue-face" /> : null}
+          <div className="dialogue-words">
+          <p className="nameplate sr-only">{agent?.displayName ?? "Nefarith"}</p>
           <p
             className={`dialogue-line${line.mode === "waiting" ? " waiting" : line.mode === "step" ? " waiting working" : ""}`}
             lang={line.mode === "line" && isMostlyJapanese(line.text) ? "ja" : undefined}
@@ -304,11 +348,15 @@ export function Stage({
               {gloss}
             </p>
           ) : null}
+          </div>
+          {agent ? <PresenceMark phase={phase} level={level} tint={glowFor(agent.id, agent.accent)} className="dialogue-mark" /> : null}
         </div>
         {lineActions}
       </div>
 
-      <nav className="cast" aria-label={table ? "At the table" : "Companions"}>
+      {/* The name chip (StageChrome.tsx) chooses who's here; at the table every seat shows instead. */}
+      {table ? (
+      <nav className="cast" aria-label="At the table">
         {cast.map((member) => {
           const active = member.id === activeId;
           const speaking = member.id === speakingId;
@@ -342,6 +390,7 @@ export function Stage({
           );
         })}
       </nav>
+      ) : null}
     </section>
   );
 }

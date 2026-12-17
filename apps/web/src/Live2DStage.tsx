@@ -77,7 +77,16 @@ type Props = {
    * ProMotion). Without it (the phone): 30 at rest, 60 busy, for the battery.
    */
   smooth?: boolean;
+  /**
+   * Where the pointer is on her, for the page's hint (touchHint.ts): a zone when it comes onto a
+   * part that can be touched (and when it moves to another), `off` when it leaves her, `press` when
+   * she's pressed (a tap or a drag starts) and `pat` when a rub on her head starts. Only on a change, never every frame. A mouse or pen only.
+   */
+  onHover?: (hover: StageHover) => void;
 };
+
+/** What `onHover` reports: the pointer on a part of her (client px), off her, pressing her, or a pat started. */
+export type StageHover = { kind: "on"; zone: TouchZone; x: number; y: number } | { kind: "off" } | { kind: "press" } | { kind: "pat" };
 
 /** Time between frames while she's busy (60 a second) and once she's calm (30), on any display rate. */
 const BUSY_FRAME_MS = 1000 / 60;
@@ -129,7 +138,7 @@ function fakeMouth(t: number): Mouth {
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
  */
-export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture, releaseHiddenMs, smooth }: Props) {
+export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture, onHover, releaseHiddenMs, smooth }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const smoothRef = useRef(smooth);
   smoothRef.current = smooth;
@@ -143,6 +152,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
   onTouchRef.current = onTouch;
   const onGestureRef = useRef(onGesture);
   onGestureRef.current = onGesture;
+  const onHoverRef = useRef(onHover);
+  onHoverRef.current = onHover;
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
   const [picker] = useState(moodPickerEnabled);
@@ -218,6 +229,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       up: false,
       pressId: -1,
       rectDirty: true,
+      /** The last pointer was a mouse or a pen (it can hover); a finger can't. */
+      hovers: false,
     };
     const rect = { left: 0, top: 0, width: 1, height: 1 };
     /** The matrix she was last drawn with: her place plus the drag and step back. Reused every frame. */
@@ -258,6 +271,14 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     let pointerPitch = 0;
     let shownDragging = false;
     let shownHeld = false;
+    /** The part of her under a resting (hovering) pointer, as last reported; and where the pointer was then. */
+    let hoverZone: TouchZone | null = null;
+    let hoverX = NaN;
+    let hoverY = NaN;
+    /** Whether a press was last reported (once per press, so a held hint goes away). */
+    let pressShown = false;
+    /** This press has already reported its pat. */
+    let patSaid = false;
 
     function resetTouch() {
       pat = new PatMeter();
@@ -276,6 +297,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     }
 
     const onPointerMove = (event: PointerEvent) => {
+      input.hovers = event.pointerType !== "touch";
       input.inside = true;
       input.x = event.clientX;
       input.y = event.clientY;
@@ -668,7 +690,13 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         const travel = Math.hypot(input.x - press.startX, input.y - press.startY);
         if (press.mode === "press" && travel > DRAG_START_PX) {
           // A rub on her head is a pat (on her face, a cheek rub too); anywhere else, moving the press picks her up.
-          if (press.zone === "head" || press.zone === "face") press.mode = "pat";
+          if (press.zone === "head" || press.zone === "face") {
+            press.mode = "pat";
+            if (!patSaid) {
+              patSaid = true;
+              onHoverRef.current?.({ kind: "pat" });
+            }
+          }
           else {
             press.mode = "drag";
             dragging = true;
@@ -705,6 +733,30 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         press.active = false;
         press.mode = "none";
         dragging = false;
+        patSaid = false;
+      }
+
+      // Under a resting mouse: which part of her, for the cursor and the page's hint. Looked at only
+      // when the pointer has moved, so a still pointer costs nothing.
+      if (press.active !== pressShown) {
+        pressShown = press.active;
+        if (pressShown) onHoverRef.current?.({ kind: "press" });
+      }
+      if (!press.active && (input.x !== hoverX || input.y !== hoverY || !input.inside)) {
+        hoverX = input.x;
+        hoverY = input.y;
+        let zone: TouchZone | null = null;
+        if (input.inside && input.hovers && drawnReady) {
+          const mx = toModelX(input.x);
+          const my = toModelY(input.y);
+          zone = model.hitTest(mx, my) ? zoneAt(mx, my, face, frame, model.hitAreas) : null;
+        }
+        if (zone !== hoverZone) {
+          hoverZone = zone;
+          if (zone) mount.dataset.touch = zone;
+          else delete mount.dataset.touch;
+          onHoverRef.current?.(zone ? { kind: "on", zone, x: input.x, y: input.y } : { kind: "off" });
+        }
       }
 
       // Back to her place: springs retarget from wherever she is, so a grab mid-way just carries on.
@@ -786,6 +838,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       tickAt = slow ? -Infinity : now;
       const { activity: doing } = live.current;
       const covered = Boolean(stageEl.closest("[inert]"));
+      // The Library open beside her (the page's data-drawer): she's still in view and can be touched, so
+      // a pointer on her or her voice still runs at full rate; at rest she draws as behind the drawer.
+      const behind = covered || Boolean(stageEl.closest("[data-drawer]"));
       // A pointer resting over the stage is calm once her eyes have settled; only a moving one keeps her busy.
       const pointerMoved = input.inside && !covered && (input.x !== seenX || input.y !== seenY);
       seenX = input.x;
@@ -804,7 +859,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       }
       // Behind the open drawer (the room is inert under its scrim) she only needs to breathe.
       const busy = now - busyAt <= CALM_AFTER_MS;
-      const gap = covered && !busy
+      const gap = behind && !busy
         ? COVERED_FRAME_MS
         : smoothRef.current
           ? (busy ? SMOOTH_BUSY_FRAME_MS : SMOOTH_CALM_FRAME_MS)
