@@ -3,6 +3,7 @@ import { Stage, type StageStatus, type StageTouchLine } from 'app-talk'
 import { useSafeAreaInsets, View, type ViewRef } from 'nitro-ui-renderer'
 import { Face } from '../components/ui'
 import { CastMenu, ConnectionPill, HeadphonesButton, ListeningPill, NameChip, NoticeBanner, TimeChip } from '../components/stage/StageChrome'
+import { OverlayBoundary } from '../components/stage/OverlayBoundary'
 import { ReplyPill } from '../components/stage/ReplyPill'
 import { Talking } from '../components/stage/Talking'
 import { Working } from '../components/stage/Working'
@@ -98,6 +99,8 @@ export function StageScreen() {
   // Her open reply stops below her face: about the bottom 55% of the screen, less the tab bar gap.
   const openMax = height > 0 ? Math.round(height * 0.55) - bottom : 470
 
+  const pill = <ReplyPill agent={agent} text={text} gloss={gloss} busy={busy} disabled={!ready} openMax={openMax} onTalk={() => void talkNow()} onStop={listening ? () => talk.finishListening() : stopTalking} />
+
   return (
     <View ref={root} layout={{ flex: 1 }} style={{ background: night.sky }}>
       {stageDown ? <QuietStage agentId={agent.id} /> : null}
@@ -114,36 +117,41 @@ export function StageScreen() {
       {castOpen ? <View gestureRecognizers={closeCast} layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} /> : null}
 
       <View layout={{ position: 'absolute', left: 16, right: 16, top: insets.top + space.xs, gap: space.m }}>
-        <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m }}>
-          <NameChip agent={agent} listening={listening} open={castOpen} onToggle={() => setCastOpen((was) => !was)} />
-          {/* One thing at a time on the right, so her name always fits: trouble first, then the time chip. */}
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 1 }}>
-            <ConnectionPill connection={connection} onPairAgain={unlink} />
-            {listening ? (
-              <ListeningPill seconds={listenSeconds} />
-            ) : opening.showing && connection.state === 'online' ? (
-              <TimeChip time={timeOfDay(opening.hour)} glow={agent.glow} />
-            ) : (
-              <HeadphonesButton route={audioRoute} />
-            )}
+        <OverlayBoundary name="chrome" resetKey={voice.phase}>
+          <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m }}>
+            <NameChip agent={agent} listening={listening} open={castOpen} onToggle={() => setCastOpen((was) => !was)} />
+            {/* One thing at a time on the right, so her name always fits: trouble first, then the time chip. */}
+            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 1 }}>
+              <ConnectionPill connection={connection} onPairAgain={unlink} />
+              {listening ? (
+                <ListeningPill seconds={listenSeconds} />
+              ) : opening.showing && connection.state === 'online' ? (
+                <TimeChip time={timeOfDay(opening.hour)} glow={agent.glow} />
+              ) : (
+                <HeadphonesButton route={audioRoute} />
+              )}
+            </View>
           </View>
-        </View>
-        {castOpen ? <CastMenu agents={agents} activeId={activeId} onPick={pick} /> : null}
-        {voice.notice && !castOpen ? (
-          <View layout={{ alignItems: 'center' }}>
-            <NoticeBanner notice={voice.notice} onDismiss={onDismiss} />
-          </View>
-        ) : null}
+          {castOpen ? <CastMenu agents={agents} activeId={activeId} onPick={pick} /> : null}
+          {voice.notice && !castOpen ? (
+            <View layout={{ alignItems: 'center' }}>
+              <NoticeBanner notice={voice.notice} onDismiss={onDismiss} />
+            </View>
+          ) : null}
+        </OverlayBoundary>
       </View>
 
       <View layout={{ position: 'absolute', left: 16, right: 16, bottom }}>
-        {listening ? (
-          <Talking words={voice.liveWords} glow={agent.glow} onStop={() => talk.finishListening()} />
-        ) : working ? (
-          <Working status={working.status} heard={working.heard} glow={agent.glow} onStop={stopTalking} />
-        ) : (
-          <ReplyPill agent={agent} text={text} gloss={gloss} busy={busy} disabled={!ready} openMax={openMax} onTalk={() => void talkNow()} onStop={stopTalking} />
-        )}
+        {/* A card that fails falls back to the plain pill (Stop still works), never a white screen. */}
+        <OverlayBoundary name="card" resetKey={voice.phase} fallback={<OverlayBoundary name="pill" resetKey={voice.phase}>{pill}</OverlayBoundary>}>
+          {listening ? (
+            <Talking words={voice.liveWords} glow={agent.glow} onStop={() => talk.finishListening()} />
+          ) : working ? (
+            <Working status={working.status} heard={working.heard} glow={agent.glow} onStop={stopTalking} />
+          ) : (
+            pill
+          )}
+        </OverlayBoundary>
       </View>
     </View>
   )

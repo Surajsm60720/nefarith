@@ -101,3 +101,43 @@ export function chatTime(iso: string | null | undefined, now = new Date()): stri
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   return `${date.getDate()} ${months[date.getMonth()]}`
 }
+
+/** The mood caption's row: a fixed height, so the list never has to measure it. */
+export const MOOD_ROW = 24
+
+const WIDE = /[぀-ヿ㐀-鿿＀-ｯ]/
+
+/**
+ * About how tall a row is, in points, before the list has measured it: lines of text at a rough
+ * 8 pt a Latin letter and a full em a kana or kanji, in a bubble `width` minus its margins. Only
+ * an estimate (the list still measures every row); it keeps the rows above where they'll land.
+ */
+export function estimateRowHeight(item: TimelineItem, width: number): number {
+  if (item.kind === 'mood') return MOOD_ROW
+  if (item.kind === 'event') return item.event.text ? 82 : 62
+  const mine = item.message.role === 'user'
+  // List padding 14 + 14, the row's free side (64 mine, 48 hers), the bubble's 15 + 15.
+  const room = Math.max(80, width - 28 - (mine ? 64 : 48) - 30)
+  let lines = 0
+  let wide = false
+  for (const paragraph of item.message.content.split('\n')) {
+    let span = 0
+    for (const char of paragraph) {
+      if (WIDE.test(char)) {
+        span += 17
+        wide = true
+      } else span += 8
+    }
+    // Words wrap a little before the edge.
+    lines += Math.max(1, Math.ceil((span * 1.08) / room))
+  }
+  return 6 + 20 + lines * (wide ? 24 : 22)
+}
+
+/** One estimate for the whole list: the mean row, to the nearest 4 pt, between 44 and 240. */
+export function estimateItemSize(items: TimelineItem[], width: number): number {
+  if (!items.length) return 64
+  let total = 0
+  for (const item of items) total += estimateRowHeight(item, width)
+  return Math.min(240, Math.max(44, Math.round(total / items.length / 4) * 4))
+}

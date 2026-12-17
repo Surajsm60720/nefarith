@@ -5,7 +5,7 @@ import { hasNativeControls } from '../../native'
 import { night } from '../../theme'
 import { font } from '../../typeScale'
 import { symbol, useTap } from './stageBits'
-import { liveWordParts } from './stageText'
+import { liveWordsView } from './stageText'
 
 /**
  * While you talk: a glass card over the bottom of the stage with your words as you say them
@@ -22,25 +22,26 @@ const WORDS_MAX = 100
 export function Talking({ words, glow, onStop }: { words: string; glow: string; onStop: () => void }) {
   const tap = useTap(onStop)
   const stop = symbol('stop.fill')
-  const { settled, settling } = liveWordParts(words)
+  // Keyed by shape: a Text can't switch renderer in place (see liveWordsView).
+  const view = liveWordsView(words)
   return (
     <View layout={{ paddingTop: 16, paddingBottom: 14, paddingLeft: 18, paddingRight: 16 }}>
       <LiquidGlassView colorScheme="dark" isUserInteractionEnabled={false} style={{ cornerRadius: 28, cornerCurve: 'continuous' }} layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} />
       <View isUserInteractionEnabled={false} layout={{ maxHeight: WORDS_MAX, overflow: 'hidden', justifyContent: 'flex-end' }}>
-        {!settled.length ? (
-          <Text {...font.section} color={SETTLING} numberOfLines={1} iosRenderer="core-text">
-            Say something…
+        {view.key === 'hint' ? (
+          <Text key={view.key} {...font.section} color={SETTLING} numberOfLines={1} iosRenderer={view.renderer}>
+            {view.text}
           </Text>
-        ) : !settling.length ? (
-          <Text {...font.section} color={night.moon} iosRenderer="label" layout={{ flexShrink: 0 }}>
-            {settled.join(' ')}
+        ) : view.key === 'said' ? (
+          <Text key={view.key} {...font.section} color={night.moon} iosRenderer={view.renderer} layout={{ flexShrink: 0 }}>
+            {view.text}
           </Text>
         ) : (
           // Word by word so the dimmer two follow on the same line (a Text has one colour).
-          <View layout={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 5, flexShrink: 0 }}>
-            {[...settled, ...settling].map((word, index) => (
-              <Text key={index} {...font.section} color={index < settled.length ? night.moon : SETTLING} numberOfLines={1} iosRenderer="core-text" layout={{ maxWidth: '100%' }}>
-                {word}
+          <View key={view.key} layout={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 5, flexShrink: 0 }}>
+            {view.words.map((word, index) => (
+              <Text key={index} {...font.section} color={word.settling ? SETTLING : night.moon} numberOfLines={1} iosRenderer={view.renderer} layout={{ maxWidth: '100%' }}>
+                {word.text}
               </Text>
             ))}
           </View>

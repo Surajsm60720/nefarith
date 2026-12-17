@@ -42,6 +42,7 @@ public enum TalkLauncher {
     /// an intent that launched the app can start its own right after. Also ends ours when the
     /// app is terminated.
     public static func appLaunched() {
+        IslandFaces.sync()
         let stale = Activity<TalkActivityAttributes>.activities
         if !stale.isEmpty {
             TalkDiagnostics.log("ending \(stale.count) live activit\(stale.count == 1 ? "y" : "ies") left from before")
@@ -316,6 +317,7 @@ public enum TalkLauncher {
                 TalkDiagnostics.log("demo: live activities are off")
                 return
             }
+            IslandFaces.syncNow()
             let agent = lastAgent
             let since = Date()
             let wave: [Double] = [0.1, 0.3, 0.55, 0.4, 0.7, 0.35, 0.2, 0.5, 0.8, 0.45, 0.3, 0.6, 0.25, 0.4, 0.15, 0.1]

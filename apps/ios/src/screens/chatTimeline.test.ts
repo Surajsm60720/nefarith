@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildTimeline, chatTime, clockTime, savedLabel, type ChatEvent, type Message } from './chatTimeline'
+import { buildTimeline, chatTime, clockTime, estimateItemSize, estimateRowHeight, MOOD_ROW, savedLabel, type ChatEvent, type Message } from './chatTimeline'
 import { moodRuns, moodRunsLabel } from '../companions'
 
 const message = (id: string, at: string, role: 'user' | 'assistant' = 'assistant', mood: string | null = null): Message => ({
@@ -87,5 +87,34 @@ describe('event card labels', () => {
   it('says what was saved and when, or just what when the time is unknown', () => {
     expect(savedLabel('Memory', new Date(2026, 11, 15, 18, 21).toISOString())).toBe('Memory, 18:21')
     expect(savedLabel('Notes', '')).toBe('Notes')
+  })
+})
+
+describe('estimateRowHeight', () => {
+  const said = (content: string, role: 'user' | 'assistant' = 'assistant') => ({ kind: 'message' as const, message: { ...message('m', '2026-12-15T10:00:00Z', role), content } })
+
+  it('gives a one-line bubble one line, and a long one more', () => {
+    const short = estimateRowHeight(said('Hi.'), 393)
+    expect(short).toBe(6 + 20 + 22)
+    expect(estimateRowHeight(said('word '.repeat(80)), 393)).toBeGreaterThan(short * 4)
+  })
+
+  it('counts each line break, and gives Japanese its taller line and wider letters', () => {
+    expect(estimateRowHeight(said('a\nb\nc'), 393)).toBe(6 + 20 + 3 * 22)
+    expect(estimateRowHeight(said('こんにちは'.repeat(8)), 393)).toBeGreaterThan(estimateRowHeight(said('hello'.repeat(8)), 393))
+  })
+
+  it('keeps the mood caption at its fixed height', () => {
+    expect(estimateRowHeight({ kind: 'mood', key: 'mood-a', mood: 'happy' }, 393)).toBe(MOOD_ROW)
+  })
+})
+
+describe('estimateItemSize', () => {
+  it('is the mean row to 4 pt, within 44 and 240, and 64 with no rows', () => {
+    expect(estimateItemSize([], 393)).toBe(64)
+    const rows = [message('a', '2026-12-15T10:00:00Z', 'user'), message('b', '2026-12-15T10:00:05Z')].map((m) => ({ kind: 'message' as const, message: m }))
+    expect(estimateItemSize(rows, 393)).toBe(48)
+    const long = [{ kind: 'message' as const, message: { ...message('c', '2026-12-15T10:00:00Z'), content: 'x'.repeat(5000) } }]
+    expect(estimateItemSize(long, 393)).toBe(240)
   })
 })

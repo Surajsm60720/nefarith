@@ -1,6 +1,7 @@
 import ActivityKit
 import AppIntents
 import SwiftUI
+import UIKit
 import WidgetKit
 
 /// The phone's version of the Mac's listening pill: a Live Activity in the Dynamic Island and on
@@ -34,16 +35,19 @@ struct TalkControl: ControlWidget {
 /// levels the app pushes about once a second. Once you stop: her steps (Thinking → the tool the
 /// hub named → Replying), then her reply in the same card and island.
 ///
-/// Sizes. Apple caps the Lock Screen and the expanded island at 160 pt high (taller is cut off)
-/// and the island is 371 pt wide on 393-pt phones, 408 pt on 430-pt ones (HIG, Live Activities,
-/// Specifications). The camera housing differs by model (iPhone 17's is larger than 18 Pro's), so
-/// the regions beside it hold only fixed-size things: her mark (44 × 44) on the leading side and
-/// the wave (68 × 44) or Stop (44 × 44) on the trailing side. The centre is two single lines;
-/// everything else is in `.bottom`, one or two lines with explicit line limits, and every text
-/// truncates rather than grows. Fonts are fixed point sizes, so Dynamic Type doesn't move the
-/// budget. Rough heights (camera band ≈ 37, centre 36, bottom as noted, ≈ 10 insets):
-/// listening ≈ 37 + 36 + 8 + 44 = 125; working ≈ 37 + 36 + 8 + 16 = 97; replying ≈
-/// 37 + 36 + 8 + 58 = 139. Lock Screen: listening ≈ 147, working ≈ 96, replying ≈ 141.
+/// Her face is the small copy the app keeps in the App Group (`IslandFace`, `IslandFaces` in the
+/// app), on her colour disc; the disc alone until there is one.
+///
+/// Sizes. Apple caps the Lock Screen and the expanded island at 160 pt high (taller is cut off).
+/// The expanded island's top row is `.leading` (her face 36 × 36, her name over her status:
+/// "Listening", "Thinking", "Working", "Replying") beside the camera, and `.trailing` (the listen
+/// timer and wave, or Stop once she's working). `.center` is left empty: it sits under the camera,
+/// which pushed her name below her face. Measured on the iPhone 17 simulator, `.leading` is about
+/// 102 pt wide (the same on the iPhone 18 Pro), so the two lines are single, shrink to 80 %,
+/// then truncate. Everything else is in `.bottom`: what you're saying (or
+/// said, while she works), her reply (two lines), and her steps, each with explicit line limits.
+/// Fonts are fixed point sizes, so Dynamic Type doesn't move the budget. Measured heights of the
+/// whole expanded island: listening and working ≈ 127 pt, replying ≈ 147 pt.
 struct TalkLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TalkActivityAttributes.self) { context in
@@ -55,10 +59,11 @@ struct TalkLiveActivity: Widget {
             let glow = Color(hex: CastLook.glow(state.agentId))
             let steps = TalkSteps.of(phase: state.phase, status: state.status)
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    HerMark(agentId: state.agentId)
-                        .frame(width: 40, height: 40)
-                        .frame(width: 44, height: 44)
+                // Her face, name and status together in the top row, left of the camera; only
+                // fixed-size things on the right of it. Nothing in `.center`, which sits under
+                // the camera and pushed her name below her face.
+                DynamicIslandExpandedRegion(.leading, priority: 1) {
+                    IslandHeader(state: state)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     // Stop sits beside the camera once she's working, so the bottom has room
@@ -66,22 +71,22 @@ struct TalkLiveActivity: Widget {
                     if steps != nil {
                         StopButton(size: 36).frame(width: 44, height: 44)
                     } else {
-                        RibbonWave(state: state, glow: glow, cycles: [1, 2, 1])
-                            .frame(width: 64, height: 28)
-                            .frame(width: 68, height: 44)
+                        // The listen timer rides here, beside the wave: the row left of the camera
+                        // has room for "Listening" under her name but not the timer too.
+                        HStack(spacing: 6) {
+                            if state.phase == "listening", let since = state.since {
+                                Text(timerInterval: since...since.addingTimeInterval(15 * 60), countsDown: false)
+                                    .font(.system(size: 13))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 36, alignment: .trailing)
+                            }
+                            RibbonWave(state: state, glow: glow, cycles: [1, 2, 1])
+                                .frame(width: 56, height: 28)
+                        }
+                        .frame(height: 44)
                     }
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(CastLook.name(state.agentId))
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(1)
-                        IslandSubtitle(state: state)
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white.opacity(0.6))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     Group {
@@ -94,6 +99,13 @@ struct TalkLiveActivity: Widget {
                                         // The island sizes the bottom by its ideal height; without
                                         // this her line stops at one line though two fit.
                                         .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if !state.caption.isEmpty {
+                                    // What you said, while she works on it.
+                                    Text(state.caption)
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(.white.opacity(0.6))
+                                        .lineLimit(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 StepLine(steps: steps, glow: glow)
@@ -127,27 +139,42 @@ private func isActive(_ state: TalkActivityAttributes.ContentState) -> Bool {
     state.phase != "done" && state.phase != "trouble"
 }
 
-/// The island's second line: "Listening 0:04", what you said while she works, "Replying".
+/// The expanded island's top row, left of the camera: her face, and beside it her name over her
+/// status. Measured on the iPhone 17 simulator, the leading region beside the camera is about
+/// 102 pt wide (the camera housing is ~125 pt), so the face is 36 pt and both lines are single,
+/// shrink a little, then truncate.
+private struct IslandHeader: View {
+    let state: TalkActivityAttributes.ContentState
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            HerMark(agentId: state.agentId)
+                .frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(CastLook.name(state.agentId))
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                IslandSubtitle(state: state)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+            }
+            // "Amethyst" is the widest name: about 64 pt at 15 pt semibold, a little over what's
+            // left beside a 36-pt face on iPhone 17, so the names may shrink a touch first.
+            .minimumScaleFactor(0.8)
+            .layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
+/// The island's second line: "Listening", "Thinking", "Working", "Replying" (the listen timer
+/// is on the right, by the wave).
 private struct IslandSubtitle: View {
     let state: TalkActivityAttributes.ContentState
 
     var body: some View {
-        switch state.phase {
-        case "listening":
-            HStack(spacing: 6) {
-                Text("Listening").layoutPriority(1)
-                if let since = state.since {
-                    // A timer text takes all the width it's offered: held to five digits' worth.
-                    Text(timerInterval: since...since.addingTimeInterval(15 * 60), countsDown: false)
-                        .monospacedDigit()
-                        .frame(width: 44, alignment: .leading)
-                }
-            }
-        case "thinking", "sending":
-            Text(state.caption.isEmpty ? headline(state, withName: false) : state.caption)
-        default:
-            Text(headline(state, withName: false))
-        }
+        Text(headline(state, withName: false))
     }
 }
 
@@ -351,18 +378,32 @@ private struct StepDots: View {
 
 // MARK: Pieces
 
-/// Her mark: a disc lit in her colour, as the app's screens draw it until faces exist. Face
-/// stills from her model can't ship in the app (the model licences).
+/// Her face on a disc lit in her colour, as the app's lists draw it (`Face` in ui.tsx). The face
+/// is the small copy the app keeps in the App Group (`IslandFace`); until it has one (or in a
+/// build signed without the group) the disc alone, her colour mark.
 private struct HerMark: View {
     let agentId: String
 
     var body: some View {
         let glow = Color(hex: CastLook.glow(agentId))
+        let face = IslandFace.url(for: agentId).flatMap { UIImage(contentsOfFile: $0.path) }
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
             ZStack {
-                Circle().fill(LinearGradient(colors: [glow.mix(with: .white, by: 0.25), glow], startPoint: .top, endPoint: .bottom))
-                Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
+                Circle().fill(LinearGradient(
+                    stops: [.init(color: glow.mix(with: .white, by: 0.45), location: 0),
+                            .init(color: glow, location: 0.55),
+                            .init(color: glow.mix(with: .black, by: 0.35), location: 1)],
+                    startPoint: UnitPoint(x: 0.25, y: 0), endPoint: UnitPoint(x: 0.75, y: 1)))
+                if let face {
+                    Image(uiImage: face)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                }
+                Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
             }
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

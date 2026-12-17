@@ -33,6 +33,31 @@ export function liveWordParts(text: string): { settled: string[]; settling: stri
   return { settled: words.slice(0, -2), settling: words.slice(-2) }
 }
 
+/**
+ * What the listening card shows for your live words, and how: the hint before any words, the
+ * words as one wrapping label while all are settled, or word by word once the newest two dim.
+ *
+ * Each shape has its own `key`, and a key always comes with the same renderer. A NitroUI Text
+ * picks its iOS renderer when it is created and can't change it: the same Text updated in place
+ * from the one-line hint (core-text) to the wrapping words (label, no line limit) throws in the
+ * commit, React drops the whole tree and the screen goes white (owner bug, 17 Dec).
+ */
+export type LiveWordsView =
+  | { key: 'hint'; renderer: 'core-text'; text: string }
+  | { key: 'said'; renderer: 'label'; text: string }
+  | { key: 'words'; renderer: 'core-text'; words: { text: string; settling: boolean }[] }
+
+export function liveWordsView(text: string): LiveWordsView {
+  const { settled, settling } = liveWordParts(text)
+  if (!settled.length) return { key: 'hint', renderer: 'core-text', text: 'Say something…' }
+  if (!settling.length) return { key: 'said', renderer: 'label', text: settled.join(' ') }
+  return {
+    key: 'words',
+    renderer: 'core-text',
+    words: [...settled.map((word) => ({ text: word, settling: false })), ...settling.map((word) => ({ text: word, settling: true }))],
+  }
+}
+
 type Status = { label: string; step: number; total: number | null }
 
 /**

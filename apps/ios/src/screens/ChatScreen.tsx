@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ContextMenu, VoiceWave, type ContextMenuItem } from 'app-talk'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
-import { createListDataSource, Image, Keyboard, List, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type ListRenderers, type TextInputRef } from 'nitro-ui-renderer'
+import { createListDataSource, Image, Keyboard, List, MaskedView, type ListItem, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type ListRenderers, type TextInputRef } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Button, Callout, Face, GlassBacking, Icon, sfSymbol, useTap } from '../components/ui'
 import { chatTheme, moodBubble, moodInfo, type ChatTheme } from '../companions'
@@ -12,9 +12,9 @@ import { canCopy, canReadAloud, copyText, haptic, hasNativeControls, readAloud }
 import { agentFor, getState, sendTyped, setThread, startTalking, stopTalking, useApp } from '../state'
 import { useHubVersion } from '../sync'
 import { talk } from '../talk'
-import { hex, night, space } from '../theme'
-import { bodyFor, font, isJapanese } from '../typeScale'
-import { buildTimeline, clockTime, savedLabel, type ChatEvent, type Message, type TimelineItem } from './chatTimeline'
+import { hex, night, space, withAlpha } from '../theme'
+import { bodyFor, font, isJapanese, type TextStyle } from '../typeScale'
+import { buildTimeline, clockTime, estimateItemSize, MOOD_ROW, savedLabel, type ChatEvent, type Message, type TimelineItem } from './chatTimeline'
 
 /**
  * One chat, in her theme: her colours behind it, her bubbles, her mood under her name, and cards
@@ -26,10 +26,17 @@ import { buildTimeline, clockTime, savedLabel, type ChatEvent, type Message, typ
 
 type ThreadDetail = { thread: { id: string; title: string; active_agent_id: string | null }; messages: Message[]; glosses?: Record<string, string> }
 
+/**
+ * Yours and hers are separate row types, so a recycled cell keeps the same views (hers has a gloss
+ * line, yours doesn't) and only its text and colours change. What a row draws is worked out once
+ * per change here, not on every bind while scrolling.
+ */
+type Said = { message: Message; style: TextStyle; found: boolean; actions: Actions }
 type Rows = {
-  message: { message: Message; gloss: string | null; found: boolean; theme: ChatTheme; actions: Actions }
-  mood: { mood: string; theme: ChatTheme }
-  event: { event: ChatEvent; theme: ChatTheme; actions: Actions }
+  mine: Said
+  hers: Said & { bubble: number; ink: number; gloss: string | null; glossInk: number }
+  mood: { mood: string }
+  event: { event: ChatEvent; accent: number; actions: Actions }
 }
 
 type Actions = {
@@ -41,30 +48,46 @@ type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { ki
 
 /** The newest this many messages are shown; older ones stay on the Mac. */
 const SHOWN = 300
+/** How long a row scrolled to stays pinned while the rows around it are measured. */
+const PIN_MS = 600
 /** Within this many points of the bottom counts as "at the bottom". */
 const NEAR_BOTTOM = 80
-/** How long the list takes to settle after it's pinned to its end or gets shorter. */
-const SETTLE_MS = 1500
 /** Back, her face with her name and mood under it, and More. */
 const HEADER = 92
 const COMPOSER = 52
-/** How far her sky fades past the header and the composer. */
-const FADE = 22
+/** Messages fade out over this many points as they scroll down to the composer. */
+const COMPOSER_FADE = 24
+/** Messages fade out over this many points as they scroll up under her name and mood. */
+const HEADER_FADE = 32
+/** The width rows are estimated against before the list measures them (an iPhone's 393 pt). */
+const ESTIMATE_WIDTH = 393
+
+/** The list is drawn upside down so it grows from the bottom; each row turns back the right way up. */
+const FLIP = { scaleY: -1 }
+
+function rowKey(item: TimelineItem): string {
+  return item.kind === 'message' ? item.message.id : item.kind === 'mood' ? item.key : item.event.key
+}
 
 function createRows() {
+  const said = (a: Said, b: Said) => a.message.content === b.message.content && a.style === b.style && a.found === b.found && a.actions === b.actions
   return createListDataSource<Rows>({
     isContentEqualByType: {
-      message: (a, b) =>
-        a.data.message.content === b.data.message.content &&
-        a.data.gloss === b.data.gloss &&
-        a.data.found === b.data.found &&
-        a.data.message.mood === b.data.message.mood &&
-        a.data.theme === b.data.theme,
-      mood: (a, b) => a.data.mood === b.data.mood && a.data.theme === b.data.theme,
-      event: (a, b) => a.data.event.label === b.data.event.label && a.data.event.title === b.data.event.title && a.data.event.text === b.data.event.text && a.data.event.undone === b.data.event.undone && a.data.theme === b.data.theme,
+      mine: (a, b) => said(a.data, b.data),
+      hers: (a, b) => said(a.data, b.data) && a.data.bubble === b.data.bubble && a.data.ink === b.data.ink && a.data.gloss === b.data.gloss && a.data.glossInk === b.data.glossInk,
+      mood: (a, b) => a.data.mood === b.data.mood,
+      event: (a, b) =>
+        a.data.event.label === b.data.event.label &&
+        a.data.event.title === b.data.event.title &&
+        a.data.event.text === b.data.event.text &&
+        a.data.event.undone === b.data.event.undone &&
+        a.data.accent === b.data.accent &&
+        a.data.actions === b.data.actions,
     },
   })
 }
+
+
 
 /** Glosses asked for once per message while the app runs. */
 const glossAsked = new Set<string>()
@@ -85,33 +108,47 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   const [glosses, setGlosses] = useState<Record<string, string>>({})
   const [source] = useState(createRows)
   const [anchor, setAnchor] = useState<{ type: keyof Rows; key: string; alignment: number } | undefined>(undefined)
-  const [unseen, setUnseen] = useState(false)
+  /**
+   * While you read back, rows newer than this one wait under "New messages": the list is upside
+   * down, so a new row would otherwise push what you're reading up the screen.
+   */
+  const [hold, setHold] = useState<string | null>(null)
   const [problem, setProblem] = useState('')
 
-  /**
-   * Where the list is, and its bottom, learned from scrolling (the list doesn't report its height):
-   * the furthest offset seen, except for a moment after the list is pinned to its end or gets
-   * shorter (an Undo), when it overshoots and settles; then the bottom is wherever it settles.
-   */
-  const scroll = useRef({ y: 0, bottom: 0, known: false, settleUntil: 0 })
+  /** How far you've scrolled back from the newest message (0 is the newest; the list is upside down). */
+  const scroll = useRef(0)
+  /** The newest row shown. */
   const lastKey = useRef<{ type: keyof Rows; key: string } | null>(null)
-  const rowCount = useRef(0)
-  const settle = () => {
-    scroll.current.settleUntil = Date.now() + SETTLE_MS
-  }
+  /** "New messages" was tapped: once the held rows are in, go to the newest. */
+  const jump = useRef(false)
   const title = useRef(route.params.title)
+  const estimate = useRef<number | null>(null)
 
-  const atBottom = () => scroll.current.known && scroll.current.y >= scroll.current.bottom - NEAR_BOTTOM
+  const atBottom = () => scroll.current <= NEAR_BOTTOM
 
-  /** Pin the newest row to the bottom. Alternating 1 and 0.9999 re-pins the same row after a drag. */
-  const toBottom = useCallback(() => {
-    if (!lastKey.current) return
-    const { type, key } = lastKey.current
-    scroll.current.known = true
-    settle()
-    setAnchor((previous) => ({ type, key, alignment: previous?.key === key && previous.alignment === 1 ? 0.9999 : 1 }))
-    setUnseen(false)
+  /**
+   * Scroll to a row, then let go of it: a row left pinned would hold its place as new ones arrive
+   * (and keep a new message under the composer). Alternating alignments re-pins the same row.
+   */
+  const unpin = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pin = useCallback((target: { type: keyof Rows; key: string; alignment: number }) => {
+    setAnchor((previous) => ({ ...target, alignment: previous?.key === target.key && previous.alignment === target.alignment ? target.alignment + 0.0001 : target.alignment }))
+    if (unpin.current) clearTimeout(unpin.current)
+    unpin.current = setTimeout(() => setAnchor(undefined), PIN_MS)
   }, [])
+  useEffect(() => () => {
+    if (unpin.current) clearTimeout(unpin.current)
+  }, [])
+
+  const toBottom = useCallback(() => {
+    jump.current = true
+    if (hold === null && lastKey.current) {
+      // Nothing held (the newest is already in): go now.
+      jump.current = false
+      pin({ ...lastKey.current, alignment: 0 })
+    }
+    setHold(null)
+  }, [hold, pin])
 
   const refresh = useCallback(async () => {
     try {
@@ -231,41 +268,54 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
     [threadId],
   )
 
-  // The rows: messages, her mood when it turns, and the cards, in time order.
+  // The rows: messages, her mood when it turns, and the cards, newest first. The list is drawn
+  // upside down (and each row the right way up again), so it opens at the newest with nothing to
+  // pin, and the rows you scroll back into are measured past the far edge of the list, where their
+  // real height can't shift the ones you're looking at.
   useEffect(() => {
     if (!detail) return
     const messages = detail.messages.slice(-SHOWN)
-    const timeline = buildTimeline(messages, events)
-    const items = timeline.map((item: TimelineItem) => {
-      if (item.kind === 'message') return { type: 'message' as const, key: item.message.id, data: { message: item.message, gloss: glosses[item.message.id] ?? null, found: item.message.id === messageId, theme, actions } }
-      if (item.kind === 'mood') return { type: 'mood' as const, key: item.key, data: { mood: item.mood, theme } }
-      return { type: 'event' as const, key: item.event.key, data: { event: item.event, theme, actions } }
+    const all = buildTimeline(messages, events)
+    // Newer rows arrived while you were reading back: show up to the newest you had, hold the rest.
+    const grewFrom = lastKey.current && !jump.current && !atBottom() && all.length && rowKey(all[all.length - 1]!) !== lastKey.current.key ? lastKey.current.key : null
+    const cut = hold ?? grewFrom
+    const cutAt = cut ? all.findIndex((item) => rowKey(item) === cut) : -1
+    const timeline = cutAt >= 0 ? all.slice(0, cutAt + 1) : all
+    if (cutAt >= 0 && cutAt < all.length - 1 && hold === null) setHold(cut)
+    const ink = hex(theme.ink)
+    const glossInk = hex(theme.glossInk)
+    const accent = hex(theme.accent)
+    const items = timeline.map((item: TimelineItem): ListItem<Rows> => {
+      if (item.kind === 'message') {
+        const { message } = item
+        const said = { message, style: bodyFor(message.content), found: message.id === messageId, actions }
+        if (message.role === 'user') return { type: 'mine', key: message.id, data: said }
+        return { type: 'hers', key: message.id, data: { ...said, bubble: hex(moodBubble(theme, message.mood)), ink, gloss: glosses[message.id] ?? null, glossInk } }
+      }
+      if (item.kind === 'mood') return { type: 'mood', key: item.key, height: MOOD_ROW, data: { mood: item.mood } }
+      return { type: 'event', key: item.event.key, data: { event: item.event, accent, actions } }
     })
+    // About how tall the rows not yet measured are, so the scroll bar and the far end of the list
+    // are near where they'll settle. Set once, from the first rows.
+    if (estimate.current === null) estimate.current = estimateItemSize(timeline, ESTIMATE_WIDTH)
+    items.reverse()
     source.replaceData(items, lastKey.current !== null)
-    const last = items[items.length - 1]
-    const newest = last ? { type: last.type, key: last.key } : null
+    const last = items[0]
+    const newest: { type: keyof Rows; key: string } | null = last ? { type: last.type, key: last.key } : null
     const first = lastKey.current === null && newest !== null
-    const grew = newest !== null && newest.key !== lastKey.current?.key
-    const wasAtBottom = atBottom()
-    // Rows went (an Undo) while you were at the end: the list is shorter, so its bottom is learned
-    // again where it settles; otherwise the next card or message would wait behind "New messages".
-    if (items.length < rowCount.current && wasAtBottom) settle()
-    rowCount.current = items.length
     lastKey.current = newest
-    if (first) {
-      // Opens at the latest, or at what the search found, a little above the middle.
-      const found = messageId && messages.some((message) => message.id === messageId)
-      scroll.current.known = !found
-      if (!found) settle()
-      setAnchor(found ? { type: 'message', key: messageId, alignment: 0.35 } : { ...newest, alignment: 1 })
-    } else if (grew && newest) {
-      if (wasAtBottom) {
-        settle()
-        setAnchor({ ...newest, alignment: 1 })
-      } else setUnseen(true)
+    if (first && messageId) {
+      // Opened from a search: at what it found, a little above the middle (0.65 from the list's
+      // start, which is the bottom of the screen).
+      const found = messages.find((message) => message.id === messageId)
+      if (found) pin({ type: found.role === 'user' ? 'mine' : 'hers', key: found.id, alignment: 0.65 })
+    } else if (newest && cutAt < 0 && jump.current) {
+      // "New messages": to the newest, now the held rows are in.
+      jump.current = false
+      pin({ ...newest, alignment: 0 })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, events, glosses, theme, actions, source, messageId])
+  }, [detail, events, glosses, theme, actions, source, messageId, hold])
 
   // Her mood now: her newest reply's.
   const mood = useMemo(() => {
@@ -274,28 +324,47 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   }, [detail])
 
   const top = insets.top + HEADER
-  const bottom = Math.max(insets.bottom, keyboard) + COMPOSER + space.l
-  // Where the composer's top edge sits. Below it the sky only softens what passes under the
-  // composer's glass (iOS's scroll edge), so the glass has something to bend; the header keeps a
-  // solid band, since her name and mood aren't on glass.
-  const dock = Math.max(insets.bottom, keyboard) + space.s + COMPOSER
+  // Where the composer's top edge sits (it rides the keyboard), plus a little air. Messages fade
+  // out over COMPOSER_FADE above it and are gone below it, so nothing readable sits behind the
+  // field's placeholder or what you type; at rest the newest message ends just above the fade.
+  // The keyboard inset is what it covers above the safe area, so the two add (useKeyboardInset).
+  const floor = insets.bottom + keyboard
+  const dock = floor + space.s + COMPOSER + space.xs
+  // Nothing sits behind her face, name and mood: the messages themselves fade out just under her
+  // mood line (HEADER ends 4 pt below it), easing in, and are gone behind it, so the header floats
+  // on her sky with no band of its own.
+  const clear = top
 
   return (
     <View layout={{ flex: 1 }} style={{ background: { type: 'linear-gradient', colors: theme.sky.map((color) => hex(color)), start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}>
+      <MaskedView
+        layout={{ flex: 1 }}
+        maskElement={
+          <View layout={{ flex: 1 }}>
+            <View layout={{ height: clear }} />
+            <View layout={{ height: HEADER_FADE }} style={{ background: { type: 'linear-gradient', colors: [0x00000000, 0x0000004d, 0x000000ff], locations: [0, 0.5, 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }} />
+            <View layout={{ flex: 1 }} style={{ background: 0x000000ff }} />
+            <View layout={{ height: COMPOSER_FADE }} style={{ background: { type: 'linear-gradient', colors: [0x000000ff, 0x0000004d, 0x00000000], locations: [0, 0.5, 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }} />
+            <View layout={{ height: dock }} />
+          </View>
+        }
+      >
       <List
         dataSource={source}
         renderers={renderers}
         anchorItem={anchor}
-        estimatedItemSize={64}
-        contentPadding={{ top: top + space.s, bottom: bottom + space.s, left: 14, right: 14 }}
+        estimatedItemSize={estimate.current ?? 64}
+        // Upside down: its top padding sits over the composer, its bottom under her name.
+        contentPadding={{ top: dock + COMPOSER_FADE + space.xs, bottom: clear + HEADER_FADE, left: 14, right: 14 }}
         onScroll={(event) => {
-          const y = event.contentOffset.y
-          scroll.current.y = y
-          if (Date.now() < scroll.current.settleUntil || y > scroll.current.bottom) scroll.current.bottom = y
-          if (unseen && atBottom()) setUnseen(false)
+          scroll.current = event.contentOffset.y
+          // Back at the newest: let in what was held.
+          if (hold !== null && atBottom()) setHold(null)
         }}
+        style={FLIP}
         layout={{ flex: 1 }}
       />
+      </MaskedView>
 
       {load.kind !== 'ready' || load.detail.messages.length === 0 ? (
         <View layout={{ position: 'absolute', left: 16, right: 16, top: top + space.l }}>
@@ -316,17 +385,6 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         </View>
       ) : null}
 
-      {/* Her sky fades in under the header (solid) and the composer (soft), so words stay clear of both. */}
-      <View
-        isUserInteractionEnabled={false}
-        layout={{ position: 'absolute', left: 0, right: 0, top: 0, height: top + FADE }}
-        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[0]), hex(theme.sky[0]), hex(theme.sky[0], 0)], locations: [0, top / (top + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
-      />
-      <View
-        isUserInteractionEnabled={false}
-        layout={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: dock + FADE }}
-        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[2], 0), hex(theme.sky[2], 0.6), hex(theme.sky[2], 0.92)], locations: [0, FADE / (dock + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
-      />
       <ChatHeader
         top={insets.top}
         name={detail?.thread.active_agent_id ? agent.displayName : title.current}
@@ -336,9 +394,9 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         onMore={load.kind === 'failed' && load.gone ? undefined : () => navigation.push('ChatEdit', { threadId, title: detail?.thread.title ?? title.current })}
       />
 
-      <View layout={{ position: 'absolute', left: 14, right: 14, bottom: Math.max(insets.bottom, keyboard) + space.s, gap: space.s }}>
+      <View layout={{ position: 'absolute', left: 14, right: 14, bottom: floor + space.s, gap: space.s }}>
         {problem ? <Callout symbol="exclamationmark.triangle.fill" text={problem} color={0xffb340ff} /> : null}
-        {unseen ? (
+        {hold !== null ? (
           <View layout={{ alignItems: 'center' }}>
             <NewMessages onPress={toBottom} />
           </View>
@@ -413,7 +471,13 @@ function Composer({ threadId, agentId, name, theme }: { threadId: string; agentI
       <View layout={{ flex: 1, height: 46, paddingHorizontal: 18, justifyContent: 'center' }}>
         <GlassBacking radius={23} scheme="dark" />
         <View isUserInteractionEnabled={!listening} style={{ opacity: listening ? 0 : 1 }}>
-          <TextInput ref={input} placeholder={`Message ${name}`} onTextChanged={(change) => setText(change.text)} layout={{ height: 44 }} />
+          {/* Its own placeholder: the field's draws in the system's grey, too dark to read on her night glass. */}
+          {text ? null : (
+            <Text {...font.row} color={night.moonDim} numberOfLines={1} iosRenderer="core-text" isUserInteractionEnabled={false} layout={{ position: 'absolute', left: 0, right: 0, top: 11 }}>
+              {`Message ${name}`}
+            </Text>
+          )}
+          <TextInput ref={input} onTextChanged={(change) => setText(change.text)} layout={{ height: 44 }} />
         </View>
         {listening ? <VoiceWave color={theme.accent} layout={{ position: 'absolute', left: 18, right: 18, top: 8, bottom: 8 }} /> : null}
       </View>
@@ -440,9 +504,10 @@ function NewMessages({ onPress }: { onPress: () => void }) {
 }
 
 const renderers: ListRenderers<Rows> = {
-  message: ({ item }) => <Bubble message={item.data.message} gloss={item.data.gloss} found={item.data.found} theme={item.data.theme} actions={item.data.actions} />,
+  mine: ({ item }) => <Mine {...item.data} />,
+  hers: ({ item }) => <Hers {...item.data} />,
   mood: ({ item }) => <MoodCaption mood={item.data.mood} />,
-  event: ({ item }) => <EventCard event={item.data.event} theme={item.data.theme} actions={item.data.actions} />,
+  event: ({ item }) => <EventCard event={item.data.event} accent={item.data.accent} actions={item.data.actions} />,
 }
 
 const HER_MENU: ContextMenuItem[] = [
@@ -452,47 +517,58 @@ const HER_MENU: ContextMenuItem[] = [
   { id: 'notes', title: 'Save to notes', systemImage: 'note.text.badge.plus' },
 ]
 const MY_MENU: ContextMenuItem[] = HER_MENU.filter((item) => item.id !== 'read')
+const FOUND_RING = 0xffc163ff
 
-const Bubble = memo(function Bubble({ message, gloss, found, theme, actions }: { message: Message; gloss: string | null; found: boolean; theme: ChatTheme; actions: Actions }) {
-  const mine = message.role === 'user'
-  const ring = found ? { borderWidth: 2 } : null
+/** Hold for the menu; the menu itself is built by the system only when it opens. */
+function Held({ items, message, actions, children }: { items: ContextMenuItem[]; message: Message; actions: Actions; children: ReactNode }) {
   const onSelect = useCallback((id: string) => actions.menu(message, id), [actions, message])
-  const bubble = mine ? (
-    <View layout={{ paddingHorizontal: 15, paddingVertical: 10, ...ring }} style={{ background: 0xffffff29, cornerRadius: 21, cornerCurve: 'continuous', borderColor: 0xffc163ff }}>
-      <Text {...bodyFor(message.content)} color={0xffffffff} iosRenderer="label">
-        {message.content}
-      </Text>
-    </View>
-  ) : (
-    <View layout={{ paddingHorizontal: 15, paddingVertical: 10, gap: 3, ...ring }} style={{ background: hex(moodBubble(theme, message.mood)), cornerRadius: 21, cornerCurve: 'continuous', borderColor: 0xffc163ff }}>
-      <Text {...bodyFor(message.content)} color={hex(theme.ink)} iosRenderer="label">
-        {message.content}
-      </Text>
-      {gloss ? (
-        <Text {...font.gloss} color={hex(theme.glossInk)} iosRenderer="label">
-          {gloss}
-        </Text>
-      ) : null}
-    </View>
-  )
+  if (!hasNativeControls) return <>{children}</>
   return (
-    // Fixed margins, not a percentage width: a list cell measures its text against them.
-    <View layout={{ alignItems: mine ? 'flex-end' : 'flex-start', paddingVertical: 3, ...(mine ? { paddingLeft: 64 } : { paddingRight: 48 }) }}>
-      {hasNativeControls ? (
-        <ContextMenu items={mine ? MY_MENU : HER_MENU} onSelect={onSelect} previewCornerRadius={21}>
-          {bubble}
-        </ContextMenu>
-      ) : (
-        bubble
-      )}
+    <ContextMenu items={items} onSelect={onSelect} previewCornerRadius={21}>
+      {children}
+    </ContextMenu>
+  )
+}
+
+// Fixed margins, not a percentage width: a list cell measures its text against them.
+const Mine = memo(function Mine({ message, style, found, actions }: Said) {
+  return (
+    <View layout={{ alignItems: 'flex-end', paddingVertical: 3, paddingLeft: 64 }} style={FLIP}>
+      <Held items={MY_MENU} message={message} actions={actions}>
+        <View layout={{ paddingHorizontal: 15, paddingVertical: 10, borderWidth: found ? 2 : 0 }} style={{ background: 0xffffff29, cornerRadius: 21, cornerCurve: 'continuous', borderColor: FOUND_RING }}>
+          <Text {...style} color={0xffffffff} iosRenderer="label">
+            {message.content}
+          </Text>
+        </View>
+      </Held>
     </View>
   )
 })
 
+const Hers = memo(function Hers({ message, style, found, actions, bubble, ink, gloss, glossInk }: Rows['hers']) {
+  return (
+    <View layout={{ alignItems: 'flex-start', paddingVertical: 3, paddingRight: 48 }} style={FLIP}>
+      <Held items={HER_MENU} message={message} actions={actions}>
+        <View layout={{ paddingHorizontal: 15, paddingVertical: 10, gap: 3, borderWidth: found ? 2 : 0 }} style={{ background: bubble, cornerRadius: 21, cornerCurve: 'continuous', borderColor: FOUND_RING }}>
+          <Text {...style} color={ink} iosRenderer="label">
+            {message.content}
+          </Text>
+          {gloss ? (
+            <Text {...font.gloss} color={glossInk} iosRenderer="label">
+              {gloss}
+            </Text>
+          ) : null}
+        </View>
+      </Held>
+    </View>
+  )
+})
+
+/** Exactly MOOD_ROW tall, the height its row is given. */
 function MoodCaption({ mood }: { mood: string }) {
   const info = moodInfo(mood)
   return (
-    <View layout={{ alignItems: 'center', paddingTop: 6, paddingBottom: 2 }}>
+    <View layout={{ height: MOOD_ROW, alignItems: 'center', justifyContent: 'flex-end', paddingBottom: 2 }} style={FLIP}>
       <Text {...font.caption} fontWeight="semibold" color={hex(info.caption)} numberOfLines={1} iosRenderer="core-text">
         {info.en}
       </Text>
@@ -506,16 +582,15 @@ const EVENT_SYMBOL: Record<ChatEvent['kind'], string> = { memory: 'brain.head.pr
  * What she saved, on a dark card that stands apart from the bubbles: a round node with its symbol
  * in her colour, a tiny line saying what and when, the thing itself, and Undo. Content, so no glass.
  */
-const EventCard = memo(function EventCard({ event, theme, actions }: { event: ChatEvent; theme: ChatTheme; actions: Actions }) {
-  const accent = hex(theme.accent)
+const EventCard = memo(function EventCard({ event, accent, actions }: { event: ChatEvent; accent: number; actions: Actions }) {
   const undo = useTap(() => actions.undo(event))
   return (
-    <View layout={{ paddingVertical: 3 }}>
+    <View layout={{ paddingVertical: 3 }} style={FLIP}>
       <View
         layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingLeft: 10, paddingRight: 12, paddingVertical: 10, borderWidth: 0.5 }}
         style={{ background: 0x0e0a1085, borderColor: 0xffffff1f, cornerRadius: 20, cornerCurve: 'continuous' }}
       >
-        <View layout={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center' }} style={{ background: hex(theme.accent, 0.24), cornerRadius: 18 }}>
+        <View layout={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center' }} style={{ background: withAlpha(accent, 0.24), cornerRadius: 18 }}>
           <Icon name={EVENT_SYMBOL[event.kind]} size={17} color={accent} />
         </View>
         <View layout={{ flex: 1, gap: 0 }}>

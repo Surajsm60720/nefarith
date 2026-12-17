@@ -63,3 +63,20 @@ public enum CastLook {
         }
     }
 }
+
+/// Her face for the Live Activity: a 120 × 120 PNG the app writes into the App Group it shares
+/// with the widget extension (`IslandFaces` in the app), made on this phone from the hub's model
+/// files, never shipped. The widget draws it on her colour disc, or the disc alone while there's
+/// none (not made yet, or a build signed without the group).
+public enum IslandFace {
+    public static let appGroup = "group.com.nefarith.ios"
+    public static let side = 120
+
+    /// Where her face is (or would be); nil without the group or for an id that isn't a plain name.
+    public static func url(for agentId: String) -> URL? {
+        guard !agentId.isEmpty, agentId.count <= 40,
+              agentId.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+              let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else { return nil }
+        return base.appendingPathComponent("Faces", isDirectory: true).appendingPathComponent("\(agentId).png")
+    }
+}

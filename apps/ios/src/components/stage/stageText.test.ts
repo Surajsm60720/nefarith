@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { capsuleParts, clock, liveWordParts, timeOfDay, workProgress } from './stageText'
+import { capsuleParts, clock, liveWordParts, liveWordsView, timeOfDay, workProgress } from './stageText'
 
 describe('timeOfDay', () => {
   it('goes by the clock', () => {
@@ -56,5 +56,43 @@ describe('workProgress', () => {
     expect(workProgress(null)).toBeCloseTo(1 / 3)
     expect(workProgress({ label: 'Thinking…', step: 1, total: null })).toBeCloseTo(1 / 3)
     expect(workProgress({ label: 'Checking your calendar…', step: 1, total: null })).toBeCloseTo(2 / 3)
+  })
+})
+
+describe('liveWordsView', () => {
+  // As the recogniser hands them over while you talk, English and Japanese.
+  const english = ['', 'Hey', 'Hey can', 'Hey can you', 'Hey can you check', 'Hey can you check what is on my calendar', '  ']
+  const japanese = ['', 'こんにちは', 'こんにちは、明日の朝の予定を教えてください。', 'こんにちは 明日の 予定を 教えて']
+
+  it('gives each shape its own key, and a key always the same renderer', () => {
+    // The white-screen bug (17 Dec): the hint (core-text) was updated in place into your first
+    // words (label), and a NitroUI Text can't change renderer after it mounts.
+    const renderers = new Map<string, string>()
+    for (const words of [...english, ...japanese]) {
+      const view = liveWordsView(words)
+      const seen = renderers.get(view.key)
+      if (seen) expect(view.renderer).toBe(seen)
+      renderers.set(view.key, view.renderer)
+    }
+    expect(renderers).toEqual(new Map([['hint', 'core-text'], ['said', 'label'], ['words', 'core-text']]))
+  })
+
+  it('never keeps a key when the renderer changes between updates', () => {
+    for (const run of [english, japanese]) {
+      for (let i = 1; i < run.length; i++) {
+        const before = liveWordsView(run[i - 1]!)
+        const after = liveWordsView(run[i]!)
+        if (before.renderer !== after.renderer) expect(after.key).not.toBe(before.key)
+      }
+    }
+  })
+
+  it('shows the hint, then the words, then the newest two dimmer', () => {
+    expect(liveWordsView('')).toEqual({ key: 'hint', renderer: 'core-text', text: 'Say something…' })
+    expect(liveWordsView('Hey can you')).toEqual({ key: 'said', renderer: 'label', text: 'Hey can you' })
+    expect(liveWordsView('こんにちは、明日の朝の予定を教えてください。')).toMatchObject({ key: 'said', renderer: 'label' })
+    const view = liveWordsView('Hey can you check')
+    expect(view.key).toBe('words')
+    if (view.key === 'words') expect(view.words.map((word) => word.settling)).toEqual([false, false, true, true])
   })
 })

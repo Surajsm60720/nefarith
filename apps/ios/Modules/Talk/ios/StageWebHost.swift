@@ -231,6 +231,8 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         // WebKit dropped the page (memory pressure in the background). Load it again only while
         // she's on screen; away, let it go, so the memory iOS just took back stays free.
         NSLog("[nef] stage web content process ended")
+        // Her dead page never shows (a blank page can paint white): hidden until the reload boots.
+        hide()
         if visible { reload() } else { releaseWebView() }
     }
 

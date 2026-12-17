@@ -12,6 +12,7 @@ import WebKit
 /// missing or whose model changed: one at a time, each in a small web view of its own
 /// (`stage.html?portrait=1`, the same page and file cache as the stage), let go as soon as the
 /// PNG comes back. Nothing runs after that, and the colour mark shows until a face exists.
+/// Each face also gets a small copy in the App Group for the Live Activity (`IslandFaces`).
 @MainActor
 final class FaceMaker: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     static let shared = FaceMaker()
@@ -200,6 +201,7 @@ final class FaceMaker: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
             return
         }
         NSLog("[nef] faces: %@ made in %.0f ms (%d bytes)", job.agentId, Date().timeIntervalSince(startedAt) * 1000, png.count)
+        IslandFaces.saved(agentId: job.agentId, png: png)
         TalkEngine.shared.post("face", ["agentId": job.agentId])
     }
 
