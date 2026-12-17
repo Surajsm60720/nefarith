@@ -624,20 +624,54 @@
   padding: 4px 12px 18px;
 }
 
-/* Under her header the lines start below it and, scrolling up, are gone before they reach the
-   capsule's bottom edge: nothing readable sits beside her name (as on the iPhone). Just under it
-   they fade in. */
-.script-panel .script.under-header {
-  padding-top: 118px;
-  mask-image: linear-gradient(to bottom, transparent 0, transparent 100px, rgb(0 0 0 / 0.3) 110px, black 128px, black calc(100% - 18px), transparent);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 100px, rgb(0 0 0 / 0.3) 110px, black 128px, black calc(100% - 18px), transparent);
+/* Under her header the lines scroll on beneath her face and name capsule, as in the iPhone's chat:
+   gone under the tabs, faint behind her face, half there behind the capsule, whole just below it. */
+.script-panel {
+  --head-h: 0px;
 }
 
-/* This chat on her night sky in dark mode, edge to edge under the tabs, as the iPhone's chat. */
+.script-panel .script.under-header {
+  padding-top: calc(var(--head-h) + 118px);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent var(--head-h),
+    rgb(0 0 0 / 0.15) calc(var(--head-h) + 52px),
+    rgb(0 0 0 / 0.4) calc(var(--head-h) + 88px),
+    black calc(var(--head-h) + 120px),
+    black calc(100% - 18px),
+    transparent
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent var(--head-h),
+    rgb(0 0 0 / 0.15) calc(var(--head-h) + 52px),
+    rgb(0 0 0 / 0.4) calc(var(--head-h) + 88px),
+    black calc(var(--head-h) + 120px),
+    black calc(100% - 18px),
+    transparent
+  );
+}
+
+.script-panel .chat-header {
+  top: var(--head-h);
+}
+
+/* This chat on her night sky in dark mode, edge to edge and up behind the tabs: no band, one sky. */
 @media (prefers-color-scheme: dark) {
+  .script-panel:has(> .script-body[data-sky]) {
+    --head-h: 58px;
+  }
+
+  .script-panel > .panel-head {
+    position: relative;
+    z-index: 2;
+  }
+
   .script-panel .script-body[data-sky] {
-    margin: 0 -10px;
-    border-radius: 0 0 21px 21px;
+    margin: calc(-1 * var(--head-h)) -10px 0;
+    border-radius: 21px;
     background: var(--sky);
   }
 
