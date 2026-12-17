@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { lazyPanel, PanelBoundary, PanelLoading } from "./lazyPanel.tsx";
 import { flushSync } from "react-dom";
 import {
@@ -17,6 +17,7 @@ import { ChatsPanel } from "./ChatsPanel.tsx";
 import {
   announceNotices,
   decideNotice,
+  forgetNotice,
   mergeNotices,
   noticesFrom,
   noticeMemoryId,
@@ -86,8 +87,10 @@ import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { Icon } from "./icons.tsx";
+import { chatTheme } from "./moodWords.ts";
+import { panelToClose } from "./panelRoom.ts";
 import { followGlass } from "./replyGlass.ts";
-import { ListeningChip, NameChip, TimeChip, useListenSeconds, useOpeningMoment } from "./StageChrome.tsx";
+import { ListeningChip, NameChip, TimeChip, VoiceMenu, useListenSeconds, useOpeningMoment } from "./StageChrome.tsx";
 import { ChatHeader } from "./Script.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
@@ -119,6 +122,8 @@ type ChatMessage = {
   source?: "typed" | "voice";
   /** She looked at their screen or them for this line (the hub's `capture`); the picture isn't kept. */
   look?: "screen" | "camera" | null;
+  /** How she felt as she answered (apps/hub/mood.ts); null for the owner and older replies. */
+  mood?: string | null;
   sample?: boolean;
 };
 
@@ -177,12 +182,8 @@ export default function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("nef.activeThread"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [title, setTitle] = useState("New chat");
-  // The open chat's name in the browser tab (the window's title bar in the Mac app stays the app's).
-  useEffect(() => {
-    if (nativePlatform()) return;
-    document.title = title && title !== "New chat" ? `${title} – Nefarith` : "Nefarith";
-  }, [title]);
+  // The open chat's name: kept for later views; not in the top bar or the tab (chat names stay private).
+  const [, setTitle] = useState("New chat");
   /** The open chat is a roundtable: all five at the table (apps/hub/roundtable.ts). */
   const [roundtable, setRoundtable] = useState(false);
   /** This round at the table: who the hub said will answer, who has. */
@@ -231,6 +232,7 @@ export default function App() {
   /** A spoken message is on its way (transcribing or answering). */
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
+  const railOpenRef = useRef(false);
   const [railTab, setRailTab] = useState<RailTab>("memory");
   /** A browser's Settings, as a sheet over the stage (the Mac app opens its own Settings window instead). */
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -238,6 +240,7 @@ export default function App() {
   useEffect(() => followGlass(), []);
   /** The Script (full transcript) beside or under the stage. */
   const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
+  const scriptOpenRef = useRef(scriptOpen);
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
   /** English for Japanese lines, by message id. Display only; never sent anywhere. */
   const [glosses, setGlosses] = useState<Record<string, string>>({});
@@ -513,6 +516,32 @@ export default function App() {
       else scriptToggleRef.current?.focus();
     });
   }, [scriptOpen]);
+
+  // Both panels only where they fit beside each other; otherwise the one opened last stays
+  // (a link inside Chats to Memory or Reminders swaps Chats for the Library), so nothing ends up
+  // covered and inert while still on screen.
+  const panelsBefore = useRef({ library: railOpen, chats: scriptOpen });
+  useLayoutEffect(() => {
+    const settle = () => {
+      const now = { library: railOpenRef.current, chats: scriptOpenRef.current };
+      const close = panelToClose(panelsBefore.current, now, window.innerWidth);
+      panelsBefore.current = now;
+      // Quietly: focus stays in the panel that just opened.
+      if (close === "chats") {
+        setScriptOpen(false);
+        try {
+          localStorage.setItem("nef.script", "closed");
+        } catch {
+          // Remembering is a convenience only.
+        }
+      } else if (close === "library") setRailOpen(false);
+    };
+    railOpenRef.current = railOpen;
+    scriptOpenRef.current = scriptOpen;
+    settle();
+    window.addEventListener("resize", settle);
+    return () => window.removeEventListener("resize", settle);
+  }, [railOpen, scriptOpen]);
 
   function toggleScript(next = !scriptOpen) {
     scriptFocus.current = next ? "in" : "out";
@@ -1978,7 +2007,8 @@ export default function App() {
       const onKey = (event: globalThis.KeyboardEvent) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         const at = document.activeElement;
-        if (at?.closest("#script, #cast-menu, .settings-sheet, input, textarea, select")) return;
+        // A field in the Library keeps its Escape; the message box doesn't hold it.
+        if (at?.closest("#script, #cast-menu, #voice-menu, .settings-sheet, #menu input, #menu textarea, #menu select")) return;
         setRailOpen(false);
       };
       window.addEventListener("keydown", onKey);
@@ -2374,6 +2404,33 @@ export default function App() {
     }
   }
 
+  /** A memory she saved in this chat, taken back from its card: forgotten, and the card says so. */
+  async function forgetSaved(notice: MemoryNotice) {
+    const id = noticeMemoryId(notice);
+    if (id == null) return;
+    try {
+      await api(`/api/memories/${id}`, { method: "DELETE" });
+      setNotices((current) => forgetNotice(current, id));
+      setMemoryTick((tick) => tick + 1);
+      setStatusText("Forgotten.");
+    } catch (error) {
+      setStatusText(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+
+  /** A reminder she set in this chat, taken back from its card: deleted, and the card says cancelled. */
+  async function undoReminder(chip: ReminderChip) {
+    try {
+      await api(`/api/reminders/${chip.reminderId}`, { method: "DELETE" });
+      setReminderChips((current) => current.map((one) => (one.key === chip.key ? { ...one, kind: "cancelled" } : one)));
+      setRemindersTick((tick) => tick + 1);
+      setStatusText("Reminder cancelled.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatusText(/gone|not found|404/i.test(message) ? "That reminder is already gone." : message, true);
+    }
+  }
+
   /** Put a note a companion changed back as it was, unless it has changed again since. */
   async function undoNoteEdit(notice: MemoryNotice, edit: NonNullable<MemoryNotice["noteEdit"]>) {
     try {
@@ -2432,6 +2489,22 @@ export default function App() {
   const railTabs = LIBRARY_TABS;
 
   /** The gear and the plug: the Mac app's Settings window, or a browser's own Settings sheet. */
+  /** The button that opened the Settings sheet: focus goes back to it when the sheet closes. */
+  const settingsOpener = useRef<HTMLElement | null>(null);
+  const settingsWasOpen = useRef(false);
+  useEffect(() => {
+    if (settingsOpen) {
+      settingsWasOpen.current = true;
+      return;
+    }
+    if (!settingsWasOpen.current) return;
+    settingsWasOpen.current = false;
+    const back = settingsOpener.current;
+    settingsOpener.current = null;
+    // After paint: the top bar stops being inert first.
+    requestAnimationFrame(() => (back?.isConnected ? back : document.querySelector<HTMLElement>('.round-button[aria-label="Settings"]'))?.focus());
+  }, [settingsOpen]);
+
   function openSettings(connections = false) {
     if (nativePlatform()) {
       postNative({ type: "open", view: connections ? "settings.connectors" : "settings" });
@@ -2439,6 +2512,7 @@ export default function App() {
     }
     setSettingsTick((tick) => tick + 1);
     if (connections) setConnectionsShown((tick) => tick + 1);
+    settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSettingsOpen(true);
   }
 
@@ -2487,7 +2561,7 @@ export default function App() {
       ),
     // The callbacks use only state setters and refs, so they never go stale.
     // railOpen only matters to the Logs (they stop polling while the drawer is shut).
-    [railTab, memoryTick, memoryFilter, notesTick, activeId, notesChange, remindersTick, logsTick, railTab === "logs" && railOpen],
+    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, logsTick, railTab === "logs" && railOpen],
   );
 
   const listening = talk.phase === "listening";
@@ -2507,13 +2581,13 @@ export default function App() {
   return (
     <div
       className={`house${railOpen ? " menu-open" : ""}${scriptOpen ? " chats-open" : ""}${ducked ? " ducked" : ""}`}
-      data-drawer={railOpen || undefined}
+      data-drawer={railOpen || scriptOpen || undefined}
       style={{
         ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c",
         ["--stage-glow" as string]: glowFor(stageAgent?.id, stageAgent?.accent ?? "#0a5c5c"),
       }}
     >
-      <header ref={topbarRef} className="topbar" inert={libraryCovers || settingsOpen || undefined}>
+      <header ref={topbarRef} className="topbar" inert={(libraryCovers && nativePlatform() !== "macos") || settingsOpen || undefined}>
         <div className="switcher" role="group" aria-label="Panels">
           <button
             type="button"
@@ -2524,7 +2598,7 @@ export default function App() {
             onClick={() => toggleScript()}
           >
             <Icon name="chats" size={17} />
-            <span>Chats</span>
+            <span className="switcher-label">Chats</span>
           </button>
           <button
             ref={menuButtonRef}
@@ -2535,7 +2609,7 @@ export default function App() {
             onClick={() => setRailOpen((open) => !open)}
           >
             <Icon name="library" size={17} />
-            <span>Library</span>
+            <span className="switcher-label">Library</span>
           </button>
         </div>
         <div className="topbar-end">
@@ -2556,6 +2630,16 @@ export default function App() {
           ) : null}
           {listening ? <ListeningChip seconds={listenSeconds} /> : opening.showing && !roundtable ? <TimeChip hour={opening.hour} /> : null}
           <HeadphonesSign />
+          {stageAgent && !roundtable ? null : (
+            <VoiceMenu
+              listening={listening}
+              busy={busyNow}
+              voiceOn={voiceOn}
+              onVoice={toggleVoice}
+              locale={voiceLocale}
+              onLocale={(next) => void setLocale(next)}
+            />
+          )}
           <button type="button" className="round-button" aria-label="Connections" title="Connections" onClick={() => openSettings(true)}>
             <Icon name="plug" size={19} />
           </button>
@@ -2805,7 +2889,14 @@ export default function App() {
               <Icon name="close" size={17} />
             </button>
           </div>
-          <div className="script-body" id="script-body" role="tabpanel" aria-labelledby={`script-tab-${scriptView}`}>
+          <div
+            className="script-body"
+            id="script-body"
+            role="tabpanel"
+            aria-labelledby={`script-tab-${scriptView}`}
+            data-sky={scriptView === "lines" && stageAgent && !roundtable ? "" : undefined}
+            style={scriptView === "lines" && stageAgent && !roundtable ? chatSky(stageAgent.id) : undefined}
+          >
           {scriptView === "lines" ? (
             <Script
               ref={messagesBox}
@@ -2824,7 +2915,8 @@ export default function App() {
               onOpenMemory={openMemory}
               onOpenNotes={openNotes}
               glosses={glosses}
-              onUndo={(target) => void undoCorrection(target)}
+              onUndo={(target) => void (target.kind === "saved" || target.kind === "accepted" ? forgetSaved(target) : undoCorrection(target))}
+              onUndoReminder={(chip) => void undoReminder(chip)}
               reminderChips={[...reminderChips, ...firedChips.filter((chip) => anchored.has(chip.afterId))]}
               onOpenReminders={openReminders}
               onReminderAction={(chip, action) => void settleReminder(chip, action)}
@@ -2963,4 +3055,10 @@ export default function App() {
       </main>
     </div>
   );
+}
+
+/** Her chat's night sky behind This chat (dark mode only; chrome.css), as the iPhone's chat. */
+function chatSky(agentId: string): CSSProperties {
+  const [top, middle, bottom] = chatTheme(agentId).sky;
+  return { ["--sky" as string]: `linear-gradient(180deg, ${top}, ${middle} 55%, ${bottom})` };
 }

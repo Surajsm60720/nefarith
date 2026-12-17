@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { CastAgent } from "./cast.ts";
 import { Face } from "./faces.tsx";
 import { Icon, type IconName } from "./icons.tsx";
@@ -79,7 +79,7 @@ export function ListeningChip({ seconds }: { seconds: number }) {
   return (
     <span className="chip glass-chip listening-chip">
       <span className="listening-dot" aria-hidden="true" />
-      <span>Listening</span>
+      <span className="listening-label">Listening</span>
       <span className="listening-time" aria-hidden="true">
         {clock(seconds)}
       </span>
@@ -105,12 +105,18 @@ type NameChipProps = {
  * Her face, name and mood on glass at the top left. It opens the cast as a glass menu (faces, a
  * check on whoever is here), then Invite everyone, then this chat's voice and reply language.
  */
-export function NameChip({ agent, cast, listening, onPick, onInvite, busy, voiceOn, onVoice, locale, onLocale }: NameChipProps) {
-  const [open, setOpen] = useState(false);
-  const mood = useMoodWord(agent.id);
-  const root = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-
+/**
+ * Open and close for a glass menu under a button: Escape and a press outside close it (focus back
+ * on the button), the checked row (else the first) takes focus on open, it closes while listening,
+ * and up and down move between its items.
+ */
+function useGlassMenu(
+  open: boolean,
+  setOpen: (open: boolean) => void,
+  root: RefObject<HTMLDivElement | null>,
+  button: RefObject<HTMLButtonElement | null>,
+  listening: boolean,
+) {
   useEffect(() => {
     if (!open) return;
     const away = (event: PointerEvent) => {
@@ -123,29 +129,104 @@ export function NameChip({ agent, cast, listening, onPick, onInvite, busy, voice
     };
     window.addEventListener("pointerdown", away, true);
     window.addEventListener("keydown", key);
-    // The first row takes focus, as a menu does.
-    root.current?.querySelector<HTMLElement>(".cast-row[aria-checked='true'], .cast-row")?.focus();
+    const menu = root.current;
+    (menu?.querySelector<HTMLElement>(".cast-row[aria-checked='true']") ?? menu?.querySelector<HTMLElement>(".cast-row:not([disabled]), .cast-row button"))?.focus();
     return () => {
       window.removeEventListener("pointerdown", away, true);
       window.removeEventListener("keydown", key);
     };
-  }, [open]);
+  }, [open, setOpen, root, button]);
 
   useEffect(() => {
     if (listening) setOpen(false);
-  }, [listening]);
+  }, [listening, setOpen]);
 
-  /** Up and down move between the menu's items. */
-  function onMenuKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+  return (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const items = [...(root.current?.querySelectorAll<HTMLElement>(".cast-menu button:not([disabled])") ?? [])];
+    const items = [...(root.current?.querySelectorAll<HTMLElement>(".glass-menu button:not([disabled])") ?? [])];
     const at = items.indexOf(document.activeElement as HTMLElement);
     const next = items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
     if (next) {
       event.preventDefault();
       next.focus();
     }
-  }
+  };
+}
+
+type VoiceProps = {
+  voiceOn: boolean;
+  onVoice: () => void;
+  locale: "en" | "jp";
+  onLocale: (locale: "en" | "jp") => void;
+  busy: boolean;
+};
+
+/** Speak replies here, and the reply language: in the name chip's menu, or the voice menu. */
+function VoiceRows({ voiceOn, onVoice, locale, onLocale, busy }: VoiceProps) {
+  return (
+    <>
+      <button type="button" role="menuitemcheckbox" aria-checked={voiceOn} className="cast-row cast-row-quiet" onClick={onVoice}>
+        <span className="cast-row-glyph">
+          <Icon name="speaker" size={17} />
+        </span>
+        <span className="cast-row-name">Speak replies here</span>
+        <span className={`mini-switch${voiceOn ? " on" : ""}`} aria-hidden="true" />
+      </button>
+      <div className="cast-row cast-row-quiet cast-row-static" role="group" aria-label="Reply language for this chat">
+        <span className="cast-row-name">Replies in</span>
+        <span className="mini-seg">
+          <button type="button" role="menuitemradio" aria-checked={locale === "en"} disabled={busy} onClick={() => onLocale("en")}>
+            English
+          </button>
+          <button type="button" role="menuitemradio" aria-checked={locale === "jp"} disabled={busy} onClick={() => onLocale("jp")}>
+            日本語
+          </button>
+        </span>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The same voice and language rows behind a round speaker button in the top bar, for when the name
+ * chip isn't there (at a roundtable, or before the cast has loaded).
+ */
+export function VoiceMenu({ listening, ...voice }: VoiceProps & { listening: boolean }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const onMenuKey = useGlassMenu(open, setOpen, root, button, listening);
+  return (
+    <div className="voice-menu-wrap" ref={root}>
+      <button
+        ref={button}
+        type="button"
+        className="round-button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls="voice-menu"
+        aria-label="Voice and reply language"
+        title="Voice and reply language"
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="speaker" size={19} />
+      </button>
+      {open ? (
+        <div className="cast-menu glass-menu voice-menu" id="voice-menu" role="menu" aria-label="Voice and reply language" onKeyDown={onMenuKey}>
+          <VoiceRows {...voice} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function NameChip({ agent, cast, listening, onPick, onInvite, busy, voiceOn, onVoice, locale, onLocale }: NameChipProps) {
+  const [open, setOpen] = useState(false);
+  const mood = useMoodWord(agent.id);
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+
+  const onMenuKey = useGlassMenu(open, setOpen, root, button, listening);
 
   return (
     <div className="name-chip-wrap" ref={root}>
@@ -212,24 +293,7 @@ export function NameChip({ agent, cast, listening, onPick, onInvite, busy, voice
             </>
           ) : null}
           <span className="glass-menu-rule" role="separator" />
-          <button type="button" role="menuitemcheckbox" aria-checked={voiceOn} className="cast-row cast-row-quiet" onClick={onVoice}>
-            <span className="cast-row-glyph">
-              <Icon name="speaker" size={17} />
-            </span>
-            <span className="cast-row-name">Speak replies here</span>
-            <span className={`mini-switch${voiceOn ? " on" : ""}`} aria-hidden="true" />
-          </button>
-          <div className="cast-row cast-row-quiet cast-row-static" role="group" aria-label="Reply language for this chat">
-            <span className="cast-row-name">Replies in</span>
-            <span className="mini-seg">
-              <button type="button" role="menuitemradio" aria-checked={locale === "en"} disabled={busy} onClick={() => onLocale("en")}>
-                English
-              </button>
-              <button type="button" role="menuitemradio" aria-checked={locale === "jp"} disabled={busy} onClick={() => onLocale("jp")}>
-                日本語
-              </button>
-            </span>
-          </div>
+          <VoiceRows voiceOn={voiceOn} onVoice={onVoice} locale={locale} onLocale={onLocale} busy={busy} />
         </div>
       ) : null}
     </div>

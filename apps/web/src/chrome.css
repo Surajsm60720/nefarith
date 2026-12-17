@@ -228,6 +228,16 @@
   background: rgb(30 28 40 / 0.72);
 }
 
+/* The top bar's voice menu opens under its button, from the right. */
+.voice-menu-wrap {
+  position: relative;
+}
+
+.voice-menu {
+  left: auto;
+  right: 0;
+}
+
 .glass-menu-rule {
   height: 1px;
   margin: 4px 10px;
@@ -442,8 +452,8 @@
   background:
     radial-gradient(ellipse 90% 40% at 50% -6%, color-mix(in srgb, var(--surface) 75%, transparent), transparent 70%),
     color-mix(in srgb, var(--paper) 92%, transparent);
-  -webkit-backdrop-filter: blur(30px) saturate(1.5);
-  backdrop-filter: blur(30px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
   color: var(--ink);
   color-scheme: light dark;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 30px 80px -20px rgb(0 0 0 / 0.6);
@@ -612,17 +622,31 @@
 }
 
 .script-panel .script {
-  mask-image: linear-gradient(to bottom, transparent 0, black 18px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 18px);
-  padding: 4px 12px 14px;
+  mask-image: linear-gradient(to bottom, transparent 0, black 18px, black calc(100% - 18px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 18px, black calc(100% - 18px), transparent);
+  padding: 4px 12px 18px;
 }
 
-/* Under her header the lines start below it and, scrolling up, fade as they pass behind it:
-   faint behind her face, half there behind the capsule, whole just below it (as on the iPhone). */
+/* Under her header the lines start below it and, scrolling up, are gone before they reach the
+   capsule's bottom edge: nothing readable sits beside her name (as on the iPhone). Just under it
+   they fade in. */
 .script-panel .script.under-header {
-  padding-top: 110px;
-  mask-image: linear-gradient(to bottom, transparent 0, transparent 44px, rgb(0 0 0 / 0.06) 70px, rgb(0 0 0 / 0.3) 92px, black 114px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 44px, rgb(0 0 0 / 0.06) 70px, rgb(0 0 0 / 0.3) 92px, black 114px);
+  padding-top: 118px;
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 100px, rgb(0 0 0 / 0.3) 110px, black 128px, black calc(100% - 18px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 100px, rgb(0 0 0 / 0.3) 110px, black 128px, black calc(100% - 18px), transparent);
+}
+
+/* This chat on her night sky in dark mode, edge to edge under the tabs, as the iPhone's chat. */
+@media (prefers-color-scheme: dark) {
+  .script-panel .script-body[data-sky] {
+    margin: 0 -10px;
+    border-radius: 0 0 21px 21px;
+    background: var(--sky);
+  }
+
+  .script-panel .script-body[data-sky] .script {
+    padding-inline: 22px;
+  }
 }
 
 .menu .health {
@@ -691,6 +715,250 @@
 
   .chat-header-mood {
     filter: brightness(0.62) saturate(1.4);
+  }
+}
+
+/* ---------- This chat's lines: bubbles, as the iPhone's chat ---------- */
+
+.script-panel .script-lines {
+  max-width: none;
+  gap: 4px;
+}
+
+.script-panel .line {
+  max-width: none;
+}
+
+.script-panel .line-text {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.42;
+}
+
+.script-panel .bubble {
+  min-width: 0;
+  padding: 8px 14px 9px;
+  border-radius: 20px;
+}
+
+/* Hers: light, in her colour (tinted a little by her mood), with a Play beside it. */
+.script-panel .line.them {
+  align-self: stretch;
+  display: grid;
+  gap: 2px;
+  padding-right: 14px;
+}
+
+.script-panel .line.them + .line.you,
+.script-panel .line.you + .line.them,
+.script-panel .line.you + .mood-turn {
+  margin-top: 8px;
+}
+
+.script-panel .bubble-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.script-panel .line.them .bubble {
+  max-width: calc(100% - 34px);
+  background: var(--bubble);
+  color: var(--bubble-ink);
+}
+
+.script-panel .line.them .gloss {
+  margin: 3px 0 0;
+  color: var(--bubble-gloss);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.script-panel .line-name {
+  margin: 4px 0 0 12px;
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.script-panel .replay {
+  flex: none;
+  width: 30px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.script-panel .replay[data-playing] {
+  opacity: 1;
+  color: var(--line-accent);
+}
+
+/* Yours: the dark pill at the right. */
+.script-panel .line.you {
+  align-self: flex-end;
+  max-width: calc(100% - 48px);
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  display: grid;
+  justify-items: end;
+}
+
+.script-panel .line.you .bubble {
+  background: rgb(255 255 255 / 0.16);
+  color: #fff;
+}
+
+.script-panel .line.you .gloss {
+  margin: 3px 0 0;
+  color: rgb(255 255 255 / 0.72);
+  font-size: 0.8rem;
+}
+
+.script-panel .line.you .spoken-mark {
+  opacity: 0.7;
+}
+
+.script-panel .line-look {
+  margin: 4px 6px 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+/* Her mood when it turns, small and centred over her line. */
+.script-panel .mood-turn {
+  align-self: center;
+  margin: 10px 0 2px;
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+/* What she saved or set: a card that stands apart from the bubbles, with Undo. */
+.script-panel .chat-card {
+  align-self: stretch;
+  margin: 4px 0;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 20px;
+  border: 0.5px solid rgb(255 255 255 / 0.12);
+  background: rgb(14 10 16 / 0.52);
+  color: #fff;
+}
+
+.script-panel .chat-card.quiet {
+  opacity: 0.66;
+}
+
+.chat-card-node {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--teal-text) 22%, transparent);
+  color: var(--teal-text);
+}
+
+.chat-card-words {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.chat-card-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-card-open:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+.chat-card-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--teal-text);
+}
+
+.chat-card-body {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+
+.chat-card-undo {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.chat-card-undo:hover {
+  background: rgb(255 255 255 / 0.22);
+}
+
+.chat-card-undo:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-color-scheme: light) {
+  .script-panel .line.you .bubble {
+    background: #2b2836;
+  }
+
+  .script-panel .line.them .bubble {
+    box-shadow: inset 0 0 0 0.5px rgb(27 24 48 / 0.08);
+  }
+
+  .script-panel .mood-turn {
+    filter: brightness(0.6) saturate(1.5);
+  }
+
+  .script-panel .chat-card {
+    border-color: var(--line);
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  .chat-card-node {
+    color: var(--teal-text);
+  }
+
+  .chat-card-title {
+    color: var(--teal-text);
+  }
+
+  .chat-card-undo {
+    background: var(--paper-2);
+    color: var(--ink);
+  }
+
+  .chat-card-undo:hover {
+    background: color-mix(in srgb, var(--ink) 12%, var(--paper-2));
   }
 }
 
@@ -907,9 +1175,15 @@
   }
 
   /* A full-width panel covers the top bar: hide it so it doesn't show through the panel's glass. */
-  .house.chats-open .topbar,
-  .house.menu-open .topbar {
+  html:not([data-native="macos"]) .house.chats-open .topbar,
+  html:not([data-native="macos"]) .house.menu-open .topbar {
     visibility: hidden;
+  }
+
+  /* In the Mac app the top bar is the title bar (traffic lights, drag, zoom): panels stay under it. */
+  html[data-native="macos"] .menu,
+  html[data-native="macos"] .script-panel {
+    top: var(--bar-h);
   }
 
   .sheet-backdrop {
@@ -928,9 +1202,22 @@
 
 /* Phones: 44 px targets, the time chip only where it fits. */
 @media (max-width: 560px) {
+  /* A phone's top bar: glyphs only (the names stay for screen readers), so it never overflows. */
   .switcher-item {
+    width: 44px;
     height: 40px;
-    padding: 0 12px 0 10px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .switcher-label,
+  .listening-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .round-button {
@@ -971,8 +1258,14 @@
   .sheet-done,
   .new-chat,
   .invite-everyone,
-  .memory-kind {
+  .memory-kind,
+  .chat-card-undo {
     min-height: 44px;
+  }
+
+  .script-panel .replay {
+    width: 44px;
+    height: 44px;
   }
 
   .send {
@@ -984,6 +1277,11 @@
   .panel-close {
     width: 44px;
     height: 44px;
+  }
+
+  .name-chip,
+  .leave-table {
+    min-height: 44px;
   }
 }
 
@@ -1018,10 +1316,11 @@
   }
 
   .script-panel .script.under-header {
-    padding-top: 56px;
-    mask-image: linear-gradient(to bottom, transparent 0, transparent 28px, black 60px);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 28px, black 60px);
+    padding-top: 64px;
+    mask-image: linear-gradient(to bottom, transparent 0, transparent 46px, black 68px, black calc(100% - 18px), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 46px, black 68px, black calc(100% - 18px), transparent);
   }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

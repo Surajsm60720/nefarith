@@ -231,6 +231,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       rectDirty: true,
       /** The last pointer was a mouse or a pen (it can hover); a finger can't. */
       hovers: false,
+      /** The pointer is over her canvas itself, not a pill, chip or box drawn over the stage. */
+      onCanvas: false,
     };
     const rect = { left: 0, top: 0, width: 1, height: 1 };
     /** The matrix she was last drawn with: her place plus the drag and step back. Reused every frame. */
@@ -298,6 +300,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
 
     const onPointerMove = (event: PointerEvent) => {
       input.hovers = event.pointerType !== "touch";
+      input.onCanvas = mount.contains(event.target as Node);
       input.inside = true;
       input.x = event.clientX;
       input.y = event.clientY;
@@ -742,11 +745,11 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         pressShown = press.active;
         if (pressShown) onHoverRef.current?.({ kind: "press" });
       }
-      if (!press.active && (input.x !== hoverX || input.y !== hoverY || !input.inside)) {
+      if (!press.active && (input.x !== hoverX || input.y !== hoverY || !input.inside || !input.onCanvas)) {
         hoverX = input.x;
         hoverY = input.y;
         let zone: TouchZone | null = null;
-        if (input.inside && input.hovers && drawnReady) {
+        if (input.inside && input.hovers && input.onCanvas && drawnReady) {
           const mx = toModelX(input.x);
           const my = toModelY(input.y);
           zone = model.hitTest(mx, my) ? zoneAt(mx, my, face, frame, model.hitAreas) : null;
@@ -838,7 +841,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       tickAt = slow ? -Infinity : now;
       const { activity: doing } = live.current;
       const covered = Boolean(stageEl.closest("[inert]"));
-      // The Library open beside her (the page's data-drawer): she's still in view and can be touched, so
+      // Chats or the Library open beside her (the page's data-drawer): she's still in view and can be touched, so
       // a pointer on her or her voice still runs at full rate; at rest she draws as behind the drawer.
       const behind = covered || Boolean(stageEl.closest("[data-drawer]"));
       // A pointer resting over the stage is calm once her eyes have settled; only a moving one keeps her busy.
