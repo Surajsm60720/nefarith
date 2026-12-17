@@ -1,9 +1,11 @@
 import { forwardRef, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
-import { noticeAsk, noticeText, type MemoryNotice } from "./memory.ts";
-import { chipLabel, chipText, type ReminderChip } from "./reminders.ts";
+import { noticeAsk, noticeCanUndo, noticeCard, noticeText, type MemoryNotice } from "./memory.ts";
+import { chipLabel, chipText, sentenceCase, shortWhen, type ReminderChip } from "./reminders.ts";
 import { Face } from "./faces.tsx";
-import { useMoodWord } from "./moodWords.ts";
+import { chatTheme, moodBubble, moodTurns, useMoodWord } from "./moodWords.ts";
+import { Icon } from "./icons.tsx";
+import type { CSSProperties } from "react";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
@@ -16,6 +18,8 @@ type ScriptLine = {
   source?: "typed" | "voice";
   /** She looked at the owner's screen or at them for this line; only that is kept, never the picture. */
   look?: "screen" | "camera" | null;
+  /** How she felt as she answered: a word above her line when it turns, and her bubble's tint. */
+  mood?: string | null;
   sample?: boolean;
 };
 
@@ -48,6 +52,8 @@ type Props = {
   onOpenReminders?: () => void;
   /** Done or Snooze under a line a reminder went off as. */
   onReminderAction?: (chip: ReminderChip, action: "done" | "snooze") => void;
+  /** Take back a reminder a reply set (its card's Undo). */
+  onUndoReminder?: (chip: ReminderChip) => void;
 };
 
 /**
@@ -179,6 +185,81 @@ export function FiredActions({ chip, onAct }: { chip: ReminderChip; onAct?: (chi
   );
 }
 
+/**
+ * What she saved or set in this chat, as the iPhone's saved cards: a round node with its symbol in
+ * her colour, what it is, the thing itself, and Undo where it can be taken back. Notices that are
+ * only a sentence (a missed save, a cut-off reply) stay a quiet line.
+ */
+export function NoticeCard({
+  notice,
+  all,
+  nameFor,
+  onOpenMemory,
+  onOpenNotes,
+  onUndo,
+}: {
+  notice: MemoryNotice;
+  all: MemoryNotice[];
+  nameFor: (agentId: string) => string;
+  onOpenMemory?: () => void;
+  onOpenNotes?: () => void;
+  onUndo?: (notice: MemoryNotice) => void;
+}) {
+  const { title, body } = noticeCard(notice, nameFor);
+  if (!title) return <Notice notice={notice} all={all} nameFor={nameFor} onOpenMemory={onOpenMemory} onOpenNotes={onOpenNotes} onUndo={onUndo} />;
+  const ask = noticeAsk(notice, all);
+  const quiet = notice.kind === "rejected" || notice.undone;
+  return (
+    <li className={`line chat-card note-${notice.kind}${quiet ? " quiet" : ""}`}>
+      <span className="chat-card-node" aria-hidden="true">
+        <Icon name={notice.note ? "bookmark" : "brain"} size={17} />
+      </span>
+      <div className="chat-card-words">
+        <p className="chat-card-title">{title}</p>
+        <p className="chat-card-body">
+          {body}
+          {ask ? (
+            <span className="note-ask">
+              {" "}
+              {ask.before}{" "}
+              <button type="button" className="note-open" onClick={notice.note ? onOpenNotes : onOpenMemory}>
+                {ask.link}
+              </button>
+              .
+            </span>
+          ) : null}
+        </p>
+      </div>
+      {onUndo && noticeCanUndo(notice) ? (
+        <button type="button" className="chat-card-undo" onClick={() => onUndo(notice)} aria-label={`Undo: ${title}, ${body}`}>
+          Undo
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+/** A reminder a reply set or cancelled, as a card: opens Reminders, and a set one has Undo. */
+export function ReminderCard({ chip, onOpen, onUndo }: { chip: ReminderChip; onOpen?: () => void; onUndo?: (chip: ReminderChip) => void }) {
+  const set = chip.kind === "set";
+  return (
+    <li className={`line chat-card note-reminder-${chip.kind}${set ? "" : " quiet"}`}>
+      <span className="chat-card-node" aria-hidden="true">
+        <Icon name="bell" size={17} />
+      </span>
+      <button type="button" className="chat-card-words chat-card-open" aria-label={chipLabel(chip)} onClick={onOpen}>
+        <span className="chat-card-title">{set ? `Reminder · ${shortWhen(chip.dueLocal)}` : "Reminder cancelled"}</span>
+        <span className="chat-card-body">{sentenceCase(chip.text)}</span>
+      </button>
+      {set && onUndo ? (
+        <button type="button" className="chat-card-undo" onClick={() => onUndo(chip)} aria-label={`Undo the reminder: ${chip.text}`}>
+          Undo
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
 function BellGlyph() {
   return (
     <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" className="bell-glyph">
@@ -194,7 +275,22 @@ function BellGlyph() {
   );
 }
 
-/** The full conversation, like a visual novel's backlog. */
+/** Her bubble's colours, as custom properties. */
+function bubbleStyle(agentId: string | null | undefined, mood: string | null | undefined, accent?: string): CSSProperties {
+  const theme = chatTheme(agentId);
+  return {
+    ["--bubble" as string]: moodBubble(theme, mood),
+    ["--bubble-ink" as string]: theme.ink,
+    ["--bubble-gloss" as string]: theme.glossInk,
+    ["--line-accent" as string]: accent ?? theme.accent,
+  };
+}
+
+/**
+ * The full conversation, as the iPhone's chat: her lines in light bubbles in her colour (the English
+ * under a Japanese line, smaller), yours in a dark pill at the right, a small word over her lines
+ * when her mood turns, and cards for what she saved or set, with Undo.
+ */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
   {
     header,
@@ -216,19 +312,31 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     reminderChips = [],
     onOpenReminders,
     onReminderAction,
+    onUndoReminder,
   },
   ref,
 ) {
   const named = nameFor ?? ((id: string) => agentFor(id)?.displayName ?? id);
   const anchored = new Set(lines.map((line) => line.id));
+  const turns = moodTurns(lines);
+  // Names over her bubbles only when more than one of them talks in this chat (a table).
+  const speakers = new Set(lines.filter((line) => line.role === "assistant").map((line) => line.agent_id ?? ""));
+  if (thinkingAgent) speakers.add(thinkingAgent.id);
+  const showNames = speakers.size > 1;
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
       .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
-      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onOpenNotes={onOpenNotes} onUndo={onUndo} />)
+      .map((notice) => <NoticeCard key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onOpenNotes={onOpenNotes} onUndo={onUndo} />)
       .concat(
         reminderChips
           .filter((chip) => (id === null ? !anchored.has(chip.afterId) : chip.afterId === id))
-          .map((chip) => <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} onAct={onReminderAction} />),
+          .map((chip) =>
+            chip.kind === "fired" ? (
+              <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} onAct={onReminderAction} />
+            ) : (
+              <ReminderCard key={chip.key} chip={chip} onOpen={onOpenReminders} onUndo={onUndoReminder} />
+            ),
+          ),
       );
   return (
     <>
@@ -247,49 +355,59 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
             if (line.role === "user") {
               return [
                 <li key={line.id} className={`line you${line.source === "voice" ? " spoken" : ""}`}>
-                  <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
-                    {line.source === "voice" ? (
-                      <span className="spoken-mark" title="Said aloud">
-                        <MicGlyph />
-                        <span className="sr-only">Said aloud: </span>
-                      </span>
-                    ) : null}
-                    {line.content}
-                  </p>
-                  <Gloss text={glosses[line.id]} />
+                  <div className="bubble">
+                    <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
+                      {line.source === "voice" ? (
+                        <span className="spoken-mark" title="Said aloud">
+                          <MicGlyph />
+                          <span className="sr-only">Said aloud: </span>
+                        </span>
+                      ) : null}
+                      {line.content}
+                    </p>
+                    <Gloss text={glosses[line.id]} />
+                  </div>
                   {line.look ? (
-                    <p className="gloss line-look">{line.look === "screen" ? "Looked at your screen. The picture wasn't kept." : "Looked at you through the camera. The picture wasn't kept."}</p>
+                    <p className="line-look">{line.look === "screen" ? "Looked at your screen. The picture wasn't kept." : "Looked at you through the camera. The picture wasn't kept."}</p>
                   ) : null}
                 </li>,
                 ...notesAfter(line.id),
               ];
             }
             const agent = agentFor(line.agent_id);
+            const name = agent?.displayName ?? "Nefarith";
             const live = line.id === "live";
+            const turn = turns.get(line.id);
             return [
-              <li
-                key={line.id}
-                className={`line them${live ? " live" : ""}`}
-                style={{ ["--line-accent" as string]: agent?.accent ?? "#0a5c5c" }}
-              >
-                <div className="line-head">
-                  <span className="line-name">{agent?.displayName ?? "Nefarith"}</span>
+              turn ? (
+                <li key={`mood-${line.id}`} className="line mood-turn" style={{ color: turn.caption }}>
+                  {showNames ? `${name} · ${turn.en}` : turn.en}
+                </li>
+              ) : null,
+              <li key={line.id} className={`line them${live ? " live" : ""}`} style={bubbleStyle(line.agent_id, line.mood)}>
+                {showNames ? <p className="line-name">{name}</p> : null}
+                <div className="bubble-row">
+                  <div className="bubble">
+                    {showNames ? null : <span className="sr-only">{name}: </span>}
+                    <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
+                      {line.content}
+                    </p>
+                    <Gloss text={glosses[line.id]} />
+                  </div>
                   {!live && !line.sample ? (
                     <button
                       type="button"
                       className="replay"
                       onClick={() => onReplay(line.id)}
                       disabled={!canReplay}
-                      aria-label={`Play ${agent?.displayName ?? "this"} line again`}
+                      aria-label={replayingId === line.id ? `Playing ${name}'s line` : `Play ${name}'s line again`}
+                      title={replayingId === line.id ? "Playing…" : "Play again"}
+                      data-playing={replayingId === line.id || undefined}
                     >
-                      {replayingId === line.id ? "Playing…" : "Play"}
+                      <Icon name={replayingId === line.id ? "speaker" : "play"} size={14} />
                     </button>
                   ) : null}
                 </div>
-                <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
-                  {line.content}
-                </p>
-                <Gloss text={glosses[line.id]} />
               </li>,
               ...notesAfter(line.id),
             ];
@@ -298,23 +416,25 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
           {thinkingAgent ? (
             <li
               className="line them thinking"
-              style={{ ["--line-accent" as string]: thinkingAgent.accent }}
+              style={bubbleStyle(thinkingAgent.id, null)}
               aria-label={thinkingLabel ? `${thinkingAgent.displayName}: ${thinkingLabel}` : `${thinkingAgent.displayName} is thinking`}
             >
-              <div className="line-head">
-                <span className="line-name">{thinkingAgent.displayName}</span>
+              {showNames ? <p className="line-name">{thinkingAgent.displayName}</p> : null}
+              <div className="bubble-row">
+                <div className="bubble">
+                  <p className="line-text">
+                    {thinkingLabel ? (
+                      <span className="line-working">{thinkingLabel}</span>
+                    ) : (
+                      <span className="dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                    )}
+                  </p>
+                </div>
               </div>
-              <p className="line-text">
-                {thinkingLabel ? (
-                  <span className="line-working">{thinkingLabel}</span>
-                ) : (
-                  <span className="dots" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                )}
-              </p>
             </li>
           ) : null}
         </ol>

@@ -451,3 +451,46 @@ export function undoNotice(notices: MemoryNotice[], memoryId: number): MemoryNot
 export function undoNoteNotice(notices: MemoryNotice[], noticeId: string): MemoryNotice[] {
   return notices.map((notice) => (notice.id === noticeId ? { ...notice, undone: true } : notice));
 }
+
+/** A memory saved in this chat and taken back with the card's Undo (forgotten): its card says "Not saved". */
+export function forgetNotice(notices: MemoryNotice[], memoryId: number): MemoryNotice[] {
+  return notices.map((notice) =>
+    (notice.kind === "saved" || notice.kind === "accepted") && noticeMemoryId(notice) === memoryId ? { ...notice, kind: "rejected" } : notice,
+  );
+}
+
+/** Whether a card can be taken back from the chat: a memory she saved, a correction, a note she changed. */
+export function noticeCanUndo(notice: MemoryNotice): boolean {
+  if (notice.undone) return false;
+  if (notice.kind === "saved" || notice.kind === "accepted") return noticeMemoryId(notice) !== null;
+  return notice.kind === "updated" || (notice.kind === "note-edited" && Boolean(notice.noteEdit));
+}
+
+/**
+ * A chat card's title and the thing itself, as the iPhone's saved cards ("Saved to memory" over what
+ * was kept). Notices that are only a sentence (a missed save, a cut-off reply) have no title.
+ */
+export function noticeCard(notice: MemoryNotice, nameFor: (agentId: string) => string): { title: string | null; body: string } {
+  switch (notice.kind) {
+    case "saved":
+    case "accepted":
+      return { title: "Saved to memory", body: notice.content };
+    case "proposed":
+      return { title: `${notice.agentId ? nameFor(notice.agentId) : "She"} wants to keep this`, body: sentence(notice.content) };
+    case "done":
+      return { title: "Done", body: notice.content };
+    case "rejected":
+      return { title: "Not saved", body: notice.content };
+    case "updated":
+      if (notice.undone) return { title: "Changed back", body: notice.before ?? notice.content };
+      return { title: "Memory changed", body: notice.before ? `${notice.before} → ${notice.content}` : notice.content };
+    case "noted":
+      return { title: "Saved to notes", body: sentence(notice.content) };
+    case "note-edited":
+      return notice.undone
+        ? { title: "Note changed back", body: sentence(notice.before ?? notice.content) }
+        : { title: "Note changed", body: sentence(notice.content) };
+    default:
+      return { title: null, body: noticeText(notice, nameFor) };
+  }
+}

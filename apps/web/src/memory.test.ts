@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   addOutcome,
+  forgetNotice,
+  noticeCanUndo,
+  noticeCard,
   alreadyHandled,
   announceNotices,
   cleanKey,
@@ -312,5 +315,22 @@ describe("review fixes", () => {
     const busy = new Set([kept.id, forgotten.id, adding.id]);
     expect(mergeFresh(current, fresh, busy).map((m) => m.content)).toEqual(["being added", "edited on screen", "other, newer"]);
     expect(mergeFresh(current, fresh, new Set())).toBe(fresh);
+  });
+});
+
+describe("chat cards", () => {
+  const saved = { id: "saved:12", kind: "saved" as const, content: "Likes tea", agentId: "nef", afterId: "m1" };
+  it("titles a saved memory and lets it be taken back", () => {
+    expect(noticeCard(saved, () => "Nefarith")).toEqual({ title: "Saved to memory", body: "Likes tea" });
+    expect(noticeCanUndo(saved)).toBe(true);
+  });
+  it("reads Not saved once forgotten, with no Undo left", () => {
+    const [after] = forgetNotice([saved], 12);
+    expect(after?.kind).toBe("rejected");
+    expect(noticeCanUndo(after!)).toBe(false);
+    expect(noticeCard(after!, () => "")).toEqual({ title: "Not saved", body: "Likes tea" });
+  });
+  it("keeps a sentence-only notice untitled", () => {
+    expect(noticeCard({ id: "missed:1", kind: "missed", content: "", agentId: "nef", afterId: null }, () => "Nefarith").title).toBeNull();
   });
 });
