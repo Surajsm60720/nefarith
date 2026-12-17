@@ -1,25 +1,29 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Stage, type StageStatus, type StageTouchLine } from 'app-talk'
-import { useSafeAreaInsets, View } from 'nitro-ui-renderer'
+import { useSafeAreaInsets, View, type ViewRef } from 'nitro-ui-renderer'
 import { Face } from '../components/ui'
-import { CastMenu, ConnectionPill, HeadphonesSign, NameChip, NoticeBanner } from '../components/stage/StageChrome'
+import { CastMenu, ConnectionPill, HeadphonesButton, ListeningPill, NameChip, NoticeBanner, TimeChip } from '../components/stage/StageChrome'
 import { ReplyPill } from '../components/stage/ReplyPill'
 import { Talking } from '../components/stage/Talking'
-import { activityFor, useAudioRoute, useStageMood, useTap } from '../components/stage/stageBits'
+import { Working } from '../components/stage/Working'
+import { timeOfDay } from '../components/stage/stageText'
+import { activityFor, useAudioRoute, useListenSeconds, useOpeningMoment, useStageMood, useTap } from '../components/stage/stageBits'
 import { haptic } from '../native'
 import { agentFor, dismissNotice, startTalking, stopTalking, summon, unlink, useApp } from '../state'
 import { talk } from '../talk'
 import { night, space } from '../theme'
 
 /**
- * Home: her whole figure on the stage, nothing over her but see-through glass: her name at the
- * top (tap it to call in someone else), and her reply in a pill over the tab bar with the talk
- * button. While you talk, your words show as you say them over her colour line with your voice
- * on it; when you stop, the pill says what she's doing until she answers.
+ * Home: her whole figure on the stage, nothing over her but see-through glass. Top left, her face
+ * and name (tap for someone else). Top right: the time of day for a few seconds when the app
+ * opens, then the AirPods mark only while headphones are in (else nothing), and Listening with a
+ * timer while you talk. At the bottom, over the tab bar: her words with the talk button (a pill,
+ * or a card with More for a longer reply); while you talk, a card with your words, your voice and
+ * Stop; when you stop, a card with her step and progress until she answers.
  *
  * She can be touched (a tap, a rub on her head, a drag): the stage page handles that itself, so
- * nothing here may sit over her and catch the touch. The name and the pill are small boxes at
- * the top and bottom; your words let touches through.
+ * nothing here may sit over her and catch the touch. Only the chips at the top and the card at
+ * the bottom take touches; the space between lets them through.
  */
 export function StageScreen() {
   const insets = useSafeAreaInsets()
@@ -36,6 +40,22 @@ export function StageScreen() {
   const [touchLine, setTouchLine] = useState<StageTouchLine | null>(null)
   const [castOpen, setCastOpen] = useState(false)
   const closeCast = useTap(() => setCastOpen(false))
+  const opening = useOpeningMoment(connection.state === 'online')
+  const root = useRef<ViewRef>(null)
+  const [height, setHeight] = useState(0)
+  useEffect(() => {
+    // The screen's height, for how tall her open reply may grow (the bottom 55% or so).
+    const measure = () => {
+      try {
+        const frame = root.current?.getFrame()
+        if (frame && frame.height > 0) setHeight(frame.height)
+      } catch {
+        // Keep the fallback.
+      }
+    }
+    const timers = [0, 500].map((ms) => setTimeout(measure, ms))
+    return () => timers.forEach(clearTimeout)
+  }, [])
 
   const agent = agentFor(activeId)
   const activity = activityFor(voice.phase)
@@ -63,6 +83,7 @@ export function StageScreen() {
 
   const stageDown = stageStatus === 'unreachable' || stageStatus === 'error' || stageStatus === 'unauthorized'
   const listening = voice.phase === 'listening'
+  const listenSeconds = useListenSeconds(listening)
   // Before her reply starts: what she's doing, and what you said.
   const reply = voice.reply && (!voice.reply.agentId || voice.reply.agentId === activeId) ? voice.reply : null
   const replyStarted = Boolean(voice.reply && voice.reply.messageId === null && voice.reply.text)
@@ -74,9 +95,11 @@ export function StageScreen() {
   const busy = voice.phase !== 'idle' || voice.conversing
   // Above the tab bar (the tab screen's bottom inset stops at it).
   const bottom = insets.bottom + space.s
+  // Her open reply stops below her face: about the bottom 55% of the screen, less the tab bar gap.
+  const openMax = height > 0 ? Math.round(height * 0.55) - bottom : 470
 
   return (
-    <View layout={{ flex: 1 }} style={{ background: night.sky }}>
+    <View ref={root} layout={{ flex: 1 }} style={{ background: night.sky }}>
       {stageDown ? <QuietStage agentId={agent.id} /> : null}
       <Stage
         agentId={agent.id}
@@ -93,9 +116,16 @@ export function StageScreen() {
       <View layout={{ position: 'absolute', left: 16, right: 16, top: insets.top + space.xs, gap: space.m }}>
         <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m }}>
           <NameChip agent={agent} listening={listening} open={castOpen} onToggle={() => setCastOpen((was) => !was)} />
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 0 }}>
+          {/* One thing at a time on the right, so her name always fits: trouble first, then the time chip. */}
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 1 }}>
             <ConnectionPill connection={connection} onPairAgain={unlink} />
-            <HeadphonesSign route={audioRoute} />
+            {listening ? (
+              <ListeningPill seconds={listenSeconds} />
+            ) : opening.showing && connection.state === 'online' ? (
+              <TimeChip time={timeOfDay(opening.hour)} glow={agent.glow} />
+            ) : (
+              <HeadphonesButton route={audioRoute} />
+            )}
           </View>
         </View>
         {castOpen ? <CastMenu agents={agents} activeId={activeId} onPick={pick} /> : null}
@@ -106,13 +136,15 @@ export function StageScreen() {
         ) : null}
       </View>
 
-      {listening ? (
-        <Talking words={voice.liveWords} glow={agent.glow} bottom={bottom + space.l} onStop={() => talk.finishListening()} />
-      ) : (
-        <View layout={{ position: 'absolute', left: 16, right: 16, bottom }}>
-          <ReplyPill agent={agent} text={text} gloss={gloss} working={working} busy={busy} disabled={!ready} onTalk={() => void talkNow()} onStop={stopTalking} />
-        </View>
-      )}
+      <View layout={{ position: 'absolute', left: 16, right: 16, bottom }}>
+        {listening ? (
+          <Talking words={voice.liveWords} glow={agent.glow} onStop={() => talk.finishListening()} />
+        ) : working ? (
+          <Working status={working.status} heard={working.heard} glow={agent.glow} onStop={stopTalking} />
+        ) : (
+          <ReplyPill agent={agent} text={text} gloss={gloss} busy={busy} disabled={!ready} openMax={openMax} onTalk={() => void talkNow()} onStop={stopTalking} />
+        )}
+      </View>
     </View>
   )
 }

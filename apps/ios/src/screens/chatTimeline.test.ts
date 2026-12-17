@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildTimeline, chatTime, type ChatEvent, type Message } from './chatTimeline'
+import { buildTimeline, chatTime, clockTime, savedLabel, type ChatEvent, type Message } from './chatTimeline'
 import { moodRuns, moodRunsLabel } from '../companions'
 
 const message = (id: string, at: string, role: 'user' | 'assistant' = 'assistant', mood: string | null = null): Message => ({
@@ -74,5 +74,18 @@ describe('buildTimeline with a known message', () => {
     const messages = [message('a', '2026-12-15T10:00:00Z', 'user'), message('b', '2026-12-15T10:00:05Z'), message('c', '2026-12-15T10:01:00Z', 'user')]
     const card = { ...event('m1', '2026-12-15T10:05:00Z'), messageId: 'b' }
     expect(kinds(buildTimeline(messages, [card]))).toEqual(['a', 'b', 'card:m1', 'c'])
+  })
+})
+
+describe('event card labels', () => {
+  it('reads the clock time of a moment, padded', () => {
+    expect(clockTime(new Date(2026, 11, 15, 8, 5).toISOString())).toBe('08:05')
+    expect(clockTime('not a date')).toBe('')
+    expect(clockTime(null)).toBe('')
+  })
+
+  it('says what was saved and when, or just what when the time is unknown', () => {
+    expect(savedLabel('Memory', new Date(2026, 11, 15, 18, 21).toISOString())).toBe('Memory, 18:21')
+    expect(savedLabel('Notes', '')).toBe('Notes')
   })
 })

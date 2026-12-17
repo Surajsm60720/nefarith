@@ -1330,7 +1330,9 @@ extension TalkEngine {
 /// Debug builds only: `-NefTalkDry YES` ends each turn where it would post to the hub (for
 /// checking live words, haptics and the Live Activity without writing to a real chat), logging
 /// the live words; `-NefTalkActivity YES` starts the way the Action button does, Live Activity
-/// included (`simctl privacy grant microphone` first).
+/// included (`simctl privacy grant microphone` first). `-NefTalkActivityDemo YES` (or one phase:
+/// listening, thinking, tool, longtool, replying, japanese) puts up a made-up Live Activity, no
+/// hub or mic needed (`TalkLauncher.demo`).
 public enum TalkTestHook {
     #if DEBUG
     static let dry = UserDefaults.standard.bool(forKey: "NefTalkDry")
@@ -1338,6 +1340,15 @@ public enum TalkTestHook {
 
     @MainActor public static func start() {
         let defaults = UserDefaults.standard
+        #if DEBUG
+        if let demo = defaults.string(forKey: "NefTalkActivityDemo"), !demo.isEmpty, #available(iOS 16.2, *) {
+            // After TalkLauncher.appLaunched has cleared activities left from before.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated { TalkLauncher.demo(demo) }
+            }
+            return
+        }
+        #endif
         guard let thread = defaults.string(forKey: "NefTalkThread"), defaults.string(forKey: "NefTalkTestWav") != nil else { return }
         #if DEBUG
         if dry {

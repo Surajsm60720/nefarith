@@ -20,7 +20,10 @@ export type ChatEvent = {
   key: string
   kind: 'memory' | 'reminder' | 'note'
   id: number
+  /** The tiny line over it: "Memory, 18:21", "Reminder for 21:00". */
+  label?: string
   title: string
+  /** A line under the title; empty when the title says it all (a reminder). */
   text: string
   /** When it was saved. */
   at: string
@@ -69,6 +72,20 @@ export function buildTimeline(messages: Message[], events: ChatEvent[]): Timelin
   }
   flushBefore(Number.POSITIVE_INFINITY)
   return items
+}
+
+/** "18:21", the clock time of a moment; '' when it can't be read. */
+export function clockTime(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** "Memory, 18:21" / "Notes, 18:21": what kind of thing she saved, and when. */
+export function savedLabel(kind: 'Memory' | 'Notes', iso: string): string {
+  const at = clockTime(iso)
+  return at ? `${kind}, ${at}` : kind
 }
 
 /** "21:40" today, "Yesterday", "Mon" this week, then "2 Dec". */

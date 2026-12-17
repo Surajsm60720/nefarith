@@ -161,17 +161,39 @@ export function Backdrop() {
 }
 
 /**
- * A top-level page's header: its buttons on a row of their own at the right (glass, like the
- * system's bar buttons), then the large title.
+ * A top-level page's header: its buttons on a row of their own (glass, like the system's bar
+ * buttons; `leading` at the left, `trailing` at the right), then the large title, and an optional
+ * grey line under it ("On Studio Mac").
  */
-export function Header({ title, trailing }: { title: string; trailing?: ReactNode }) {
+export function Header({ title, subtitle, leading, trailing }: { title: string; subtitle?: string; leading?: ReactNode; trailing?: ReactNode }) {
   const palette = usePalette()
   return (
     <View layout={{ gap: space.s, paddingHorizontal: space.xs }}>
-      {trailing ? <View layout={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: space.m, minHeight: 44 }}>{trailing}</View> : null}
-      <Text {...font.largeTitle} color={palette.label} numberOfLines={1} iosRenderer="core-text">
-        {title}
-      </Text>
+      {leading || trailing ? (
+        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: space.m, minHeight: 44 }}>
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>{leading}</View>
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>{trailing}</View>
+        </View>
+      ) : null}
+      <View layout={{ gap: 0 }}>
+        <Text {...font.largeTitle} color={palette.label} numberOfLines={1} iosRenderer="core-text">
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  )
+}
+
+/** A row's symbol: in full colour on a soft circle of the same colour (Settings). */
+export function RowSymbol({ name, color, size = 30 }: { name: string; color: number; size?: number }) {
+  return (
+    <View layout={{ width: size, height: size, justifyContent: 'center', alignItems: 'center' }} style={{ background: withAlpha(color, 0.18), cornerRadius: size / 2 }}>
+      <Icon name={name} size={Math.round(size * 0.55)} color={color} />
     </View>
   )
 }

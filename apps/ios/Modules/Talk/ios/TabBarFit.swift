@@ -78,9 +78,11 @@ public enum TabBarFit {
         }
         if let selected, let before, let lens = platter.subviews.first(where: { isKind($0, "_UILiquidLensView") }),
            abs(lens.frame.midX - before.midX) < 1, abs(lens.frame.width - before.width) < 1 {
+            // The lens spans its own slot only, not the touch overlap, so it never sits over a
+            // neighbour's title ("Connectors" beside Stage).
             var frame = lens.frame
-            frame.origin.x = first[selected].frame.minX
-            frame.size.width = width
+            frame.origin.x = first[selected].frame.minX + overlap / 2
+            frame.size.width = width - overlap
             lens.frame = frame
         }
     }

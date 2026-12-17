@@ -29,9 +29,21 @@ struct TalkControl: ControlWidget {
 
 // MARK: The Live Activity
 
-/// Final 2 Live Activity and Dynamic Island: her mark, what you're saying as you say it, a timer
-/// and Stop, over the three-ribbon wave (R1-A) drawn from the mic levels the app pushes about once
-/// a second while listening. One `RibbonWave` in all three places, scaled.
+/// Final 3 Live Activity and Dynamic Island. While you talk (Final 2): her mark, what you're
+/// saying as you say it, a timer and Stop, over the three-ribbon wave (R1-A) drawn from the mic
+/// levels the app pushes about once a second. Once you stop: her steps (Thinking → the tool the
+/// hub named → Replying), then her reply in the same card and island.
+///
+/// Sizes. Apple caps the Lock Screen and the expanded island at 160 pt high (taller is cut off)
+/// and the island is 371 pt wide on 393-pt phones, 408 pt on 430-pt ones (HIG, Live Activities,
+/// Specifications). The camera housing differs by model (iPhone 17's is larger than 18 Pro's), so
+/// the regions beside it hold only fixed-size things: her mark (44 × 44) on the leading side and
+/// the wave (68 × 44) or Stop (44 × 44) on the trailing side. The centre is two single lines;
+/// everything else is in `.bottom`, one or two lines with explicit line limits, and every text
+/// truncates rather than grows. Fonts are fixed point sizes, so Dynamic Type doesn't move the
+/// budget. Rough heights (camera band ≈ 37, centre 36, bottom as noted, ≈ 10 insets):
+/// listening ≈ 37 + 36 + 8 + 44 = 125; working ≈ 37 + 36 + 8 + 16 = 97; replying ≈
+/// 37 + 36 + 8 + 58 = 139. Lock Screen: listening ≈ 147, working ≈ 96, replying ≈ 141.
 struct TalkLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TalkActivityAttributes.self) { context in
@@ -41,55 +53,68 @@ struct TalkLiveActivity: Widget {
         } dynamicIsland: { context in
             let state = context.state
             let glow = Color(hex: CastLook.glow(state.agentId))
+            let steps = TalkSteps.of(phase: state.phase, status: state.status)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HerMark(agentId: state.agentId)
+                        .frame(width: 40, height: 40)
                         .frame(width: 44, height: 44)
-                        .padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    // Stop sits beside the camera once she's working, so the bottom has room
+                    // for her steps and her reply.
+                    if steps != nil {
+                        StopButton(size: 36).frame(width: 44, height: 44)
+                    } else {
+                        RibbonWave(state: state, glow: glow, cycles: [1, 2, 1])
+                            .frame(width: 64, height: 28)
+                            .frame(width: 68, height: 44)
+                    }
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(CastLook.name(state.agentId))
                             .font(.system(size: 15, weight: .semibold))
-                        Text(headline(state, withName: false))
+                            .lineLimit(1)
+                        IslandSubtitle(state: state)
                             .font(.system(size: 15))
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    RibbonWave(state: state, glow: glow, cycles: [1, 2, 1])
-                        .frame(width: 92, height: 34)
-                        .padding(.trailing, 4)
-                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Words(state: state)
-                            .font(.system(size: 17))
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack {
-                            ListenTimer(state: state)
-                            Spacer(minLength: 0)
-                            if state.phase != "done" && state.phase != "trouble" { StopButton(size: 36) }
+                    Group {
+                        if let steps {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if state.phase == "speaking" {
+                                    Words(state: state)
+                                        .font(.system(size: 15))
+                                        .lineLimit(2)
+                                        // The island sizes the bottom by its ideal height; without
+                                        // this her line stops at one line though two fit.
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                StepLine(steps: steps, glow: glow)
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 10) {
+                                Words(state: state)
+                                    .font(.system(size: 17))
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if isActive(state) { StopButton(size: 36) }
+                            }
                         }
                     }
                     .padding(.horizontal, 4)
+                    .padding(.top, 4)
                 }
             } compactLeading: {
                 HerMark(agentId: state.agentId).frame(width: 24, height: 24)
             } compactTrailing: {
-                // A press that couldn't get the mic ("Mic busy"): said here, not by opening the app.
-                if state.phase == "trouble" {
-                    Image(systemName: "mic.slash.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .frame(width: 40, height: 20)
-                        .accessibilityLabel(state.caption.isEmpty ? "Stopped" : state.caption)
-                } else {
-                    RibbonWave(state: state, glow: glow, cycles: [1, 2, 1]).frame(width: 40, height: 20)
-                }
+                CompactTrailing(state: state, steps: steps, glow: glow)
             } minimal: {
                 HerMark(agentId: state.agentId).frame(width: 22, height: 22)
             }
@@ -98,11 +123,82 @@ struct TalkLiveActivity: Widget {
     }
 }
 
+private func isActive(_ state: TalkActivityAttributes.ContentState) -> Bool {
+    state.phase != "done" && state.phase != "trouble"
+}
+
+/// The island's second line: "Listening 0:04", what you said while she works, "Replying".
+private struct IslandSubtitle: View {
+    let state: TalkActivityAttributes.ContentState
+
+    var body: some View {
+        switch state.phase {
+        case "listening":
+            HStack(spacing: 6) {
+                Text("Listening").layoutPriority(1)
+                if let since = state.since {
+                    // A timer text takes all the width it's offered: held to five digits' worth.
+                    Text(timerInterval: since...since.addingTimeInterval(15 * 60), countsDown: false)
+                        .monospacedDigit()
+                        .frame(width: 44, alignment: .leading)
+                }
+            }
+        case "thinking", "sending":
+            Text(state.caption.isEmpty ? headline(state, withName: false) : state.caption)
+        default:
+            Text(headline(state, withName: false))
+        }
+    }
+}
+
+/// Compact trailing: the wave while listening and speaking (Final 2), her steps as dots while she
+/// works, a slashed mic when a press couldn't get the mic. Nothing where the island is limited in
+/// width (iOS 27, landscape): the system then hides this side and her mark fits the 28-pt circle.
+private struct CompactTrailing: View {
+    let state: TalkActivityAttributes.ContentState
+    let steps: [TalkStep]?
+    let glow: Color
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            LimitedWidthGate { content }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if state.phase == "trouble" {
+            // A press that couldn't get the mic ("Mic busy"): said here, not by opening the app.
+            Image(systemName: "mic.slash.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 40, height: 20)
+                .accessibilityLabel(state.caption.isEmpty ? "Stopped" : state.caption)
+        } else if let steps, state.phase != "speaking" {
+            StepDots(steps: steps, glow: glow).frame(width: 40, height: 20)
+        } else {
+            RibbonWave(state: state, glow: glow, cycles: [1, 2, 1]).frame(width: 40, height: 20)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct LimitedWidthGate<Content: View>: View {
+    @Environment(\.isDynamicIslandLimitedInWidth) private var limited
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if !limited { content }
+    }
+}
+
 private struct LockScreenCard: View {
     let state: TalkActivityAttributes.ContentState
 
     var body: some View {
         let glow = Color(hex: CastLook.glow(state.agentId))
+        let steps = TalkSteps.of(phase: state.phase, status: state.status)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 HerMark(agentId: state.agentId).frame(width: 40, height: 40)
@@ -110,20 +206,43 @@ private struct LockScreenCard: View {
                     Text(headline(state, withName: true))
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
-                    ListenTimer(state: state)
+                    if steps == nil {
+                        ListenTimer(state: state)
+                    } else if state.phase != "speaking", !state.caption.isEmpty {
+                        // What you said, while she works on it.
+                        Text(state.caption)
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
-                if state.phase != "done" && state.phase != "trouble" { StopButton(size: 44) }
+                if isActive(state) { StopButton(size: 44) }
             }
-            Words(state: state)
-                .font(.system(size: 17))
-                .lineLimit(2)
-                .padding(.top, 10)
-                .padding(.horizontal, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            RibbonWave(state: state, glow: glow, cycles: [2, 3, 1])
-                .frame(height: 30)
-                .padding(.top, 6)
+            .frame(height: 44)
+            if let steps {
+                if state.phase == "speaking" {
+                    Words(state: state)
+                        .font(.system(size: 17))
+                        .lineLimit(2)
+                        .padding(.top, 8)
+                        .padding(.horizontal, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                StepLine(steps: steps, glow: glow)
+                    .padding(.top, state.phase == "speaking" ? 8 : 12)
+                    .padding(.horizontal, 2)
+            } else {
+                Words(state: state)
+                    .font(.system(size: 17))
+                    .lineLimit(2)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                RibbonWave(state: state, glow: glow, cycles: [2, 3, 1])
+                    .frame(height: 24)
+                    .padding(.top, 6)
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
@@ -131,6 +250,106 @@ private struct LockScreenCard: View {
         .padding(.bottom, 10)
     }
 }
+
+// MARK: Her steps
+
+/// Thinking → Checking your calendar → Replying: done ones ticked, the current one bold in her
+/// glow, upcoming greyed. One line, always: when the whole line doesn't fit the width, done steps
+/// drop to their tick, then upcoming ones to their ring, and the current label truncates last.
+private struct StepLine: View {
+    let steps: [TalkStep]
+    let glow: Color
+
+    private enum Detail { case full, doneAsTicks, currentOnly }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(.full)
+            row(.doneAsTicks)
+            row(.currentOnly)
+        }
+        .font(.system(size: 13))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TalkSteps.spoken(steps))
+    }
+
+    private func row(_ detail: Detail) -> some View {
+        HStack(spacing: 6) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                if index > 0 {
+                    Capsule()
+                        .fill(.white.opacity(0.22))
+                        .frame(width: detail == .currentOnly ? 6 : 10, height: 1)
+                }
+                let labelled = switch detail {
+                case .full: true
+                case .doneAsTicks: step.mark != .done
+                case .currentOnly: step.mark == .current
+                }
+                StepChip(step: step, glow: glow, labelled: labelled, shrinks: detail == .currentOnly)
+            }
+        }
+    }
+}
+
+private struct StepChip: View {
+    let step: TalkStep
+    let glow: Color
+    let labelled: Bool
+    /// Only the last fallback lets the current label truncate; the others keep their ideal width
+    /// so ViewThatFits can tell when they don't fit.
+    let shrinks: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Group {
+                switch step.mark {
+                case .done:
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                case .current:
+                    Circle().fill(glow).frame(width: 7, height: 7)
+                case .upcoming:
+                    Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1).frame(width: 9, height: 9)
+                }
+            }
+            .frame(width: 13, height: 13)
+            if labelled {
+                Text(step.label)
+                    .fontWeight(step.mark == .current ? .semibold : .regular)
+                    .foregroundStyle(step.mark == .current ? glow : .white.opacity(step.mark == .done ? 0.6 : 0.38))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: !shrinks, vertical: false)
+            }
+        }
+        .layoutPriority(step.mark == .current ? 1 : 0)
+        .fixedSize(horizontal: !(shrinks && step.mark == .current), vertical: false)
+    }
+}
+
+/// The steps as dots, for the compact island: done dim, current bright and larger, upcoming grey.
+private struct StepDots: View {
+    let steps: [TalkStep]
+    let glow: Color
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                let current = step.mark == .current
+                Circle()
+                    .fill(current ? glow : step.mark == .done ? glow.opacity(0.45) : .white.opacity(0.25))
+                    .frame(width: current ? 7 : 5, height: current ? 7 : 5)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TalkSteps.spoken(steps))
+    }
+}
+
+// MARK: Pieces
 
 /// Her mark: a disc lit in her colour, as the app's screens draw it until faces exist. Face
 /// stills from her model can't ship in the app (the model licences).
@@ -308,15 +527,15 @@ private struct WaveLevels: VectorArithmetic {
     var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
 }
 
-/// "Nefarith is listening", "Checking your calendar", "Nefarith is speaking"…
+/// "Nefarith is listening", "Nefarith is working", "Replying"…
 private func headline(_ state: TalkActivityAttributes.ContentState, withName: Bool) -> String {
     let name = CastLook.name(state.agentId)
     switch state.phase {
     case "listening": return withName ? "\(name) is listening" : "Listening"
     case "thinking", "sending":
-        if !state.status.isEmpty { return state.status }
+        if !state.status.isEmpty { return withName ? "\(name) is working" : "Working" }
         return withName ? "\(name) is thinking" : "Thinking"
-    case "speaking": return withName ? "\(name) is speaking" : "Speaking"
+    case "speaking": return withName ? "\(name) is replying" : "Replying"
     case "trouble": return "Stopped"
     default: return withName ? name : "Done"
     }

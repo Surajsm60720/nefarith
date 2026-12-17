@@ -130,9 +130,10 @@ export function Chip({ label, on, tint, count, onPress, symbol }: { label: strin
 
 /**
  * A search field with a magnifying glass, on glass like the system's search bar. While it has text, a clear button empties it
- * and puts the keyboard away (pages here can't dismiss it by scrolling).
+ * and puts the keyboard away (pages here can't dismiss it by scrolling). `plain`: a taller capsule on the
+ * row surface instead of glass, for a field that sits in the list (Chats).
  */
-export function SearchField({ placeholder, onChange }: { placeholder: string; onChange: (text: string) => void }) {
+export function SearchField({ placeholder, onChange, plain }: { placeholder: string; onChange: (text: string) => void; plain?: boolean }) {
   const palette = usePalette()
   const input = useRef<TextInputRef>(null)
   const [typed, setTyped] = useState(false)
@@ -142,9 +143,10 @@ export function SearchField({ placeholder, onChange }: { placeholder: string; on
     onChange('')
     void Keyboard.dismiss()
   })
+  const height = plain ? 44 : 40
   return (
-    <View layout={{ height: 40, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: 12 }}>
-      <GlassBacking radius={20} scheme={palette.glass} />
+    <View layout={{ height, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: plain ? 16 : 12 }} style={plain ? { background: palette.cell, cornerRadius: height / 2 } : undefined}>
+      {plain ? null : <GlassBacking radius={20} scheme={palette.glass} />}
       <Icon name="magnifyingglass" size={17} color={palette.secondary} />
       <TextInput
         ref={input}
@@ -153,10 +155,10 @@ export function SearchField({ placeholder, onChange }: { placeholder: string; on
           setTyped(change.text.length > 0)
           onChange(change.text)
         }}
-        layout={{ flex: 1, height: 40 }}
+        layout={{ flex: 1, height }}
       />
       {typed ? (
-        <View gestureRecognizers={clear} layout={{ width: 32, height: 40, justifyContent: 'center', alignItems: 'flex-end' }}>
+        <View gestureRecognizers={clear} layout={{ width: 32, height, justifyContent: 'center', alignItems: 'flex-end' }}>
           <Icon name="xmark.circle.fill" size={17} color={palette.tertiary} />
         </View>
       ) : null}

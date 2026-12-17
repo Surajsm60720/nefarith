@@ -4,13 +4,17 @@ import { Image, Text, View } from 'nitro-ui-renderer'
 import type { AudioRoute } from 'app-talk'
 import type { Agent, Notice } from '../../state'
 import type { Connection } from '../../hub'
-import { night, space } from '../../theme'
+import { hex, night, space } from '../../theme'
 import { font } from '../../typeScale'
 import { Face } from '../ui'
 import { symbol, useTap } from './stageBits'
+import { clock, type TimeOfDay } from './stageText'
 
 const amber = 0xffc163ff
 const red = 0xff6b6bff
+/** The live dot while you talk (systemRed). */
+const LIVE = 0xff453aff
+const MOON_SOFT = 0xece9f4a8
 
 /**
  * The hub link, only when something's wrong: "Offline", "Connecting", or a way to pair again.
@@ -37,22 +41,67 @@ export function ConnectionPill({ connection, onPairAgain }: { connection: Connec
 }
 
 /**
- * A quiet sign at the top right while the phone's sound goes to AirPods or other
- * headphones. Not a button; VoiceOver hears the device's name.
+ * The round AirPods (or headphones) mark at the top right, only while the phone's sound goes to
+ * them; with none in, nothing shows there. Not a button; VoiceOver hears the device's name.
  */
-export function HeadphonesSign({ route }: { route: AudioRoute }) {
+export function HeadphonesButton({ route }: { route: AudioRoute }) {
   if (route.kind === 'none') return null
   const airpods = route.kind === 'airpods'
   const icon = symbol(airpods ? 'airpods' : 'headphones')
   const name = route.name || (airpods ? 'AirPods' : 'Headphones')
   return (
-    <View layout={{ width: 30, height: 44, justifyContent: 'center', alignItems: 'center' }}>
-      {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 22, height: 20 }} style={{ tintColor: 0xece9f4b3 }} /> : null}
-      {/* NitroUI has no accessibility props: a transparent label carries the name for VoiceOver. */}
-      <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
-        {`${name} connected`}
+    <View isUserInteractionEnabled={false} layout={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center' }}>
+      <Backing radius={22} />
+      {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 22, height: 18 }} style={{ tintColor: night.moon }} /> : null}
+      <Hidden>{`${name} connected`}</Hidden>
+    </View>
+  )
+}
+
+/**
+ * The time of day at the top right for a few seconds when the app opens ("Evening"), by the
+ * phone's clock, while she greets you. The caller decides when it shows.
+ */
+export function TimeChip({ time, glow }: { time: TimeOfDay; glow: string }) {
+  const icon = symbol(time.symbol)
+  return (
+    <View isUserInteractionEnabled={false} layout={{ height: 44, paddingLeft: 14, paddingRight: 16, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+      <Backing radius={22} />
+      {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 21, height: 19 }} style={{ tintColor: hex(glow) }} /> : null}
+      <Text {...font.button} color={night.moon} numberOfLines={1} iosRenderer="core-text">
+        {time.label}
       </Text>
     </View>
+  )
+}
+
+/** "● Listening 0:04" at the top right while you talk: a live dot and how long it has run. */
+export function ListeningPill({ seconds }: { seconds: number }) {
+  return (
+    <View isUserInteractionEnabled={false} layout={{ height: 44, paddingLeft: 14, paddingRight: 16, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+      <Backing radius={22} />
+      <View layout={{ width: 9, height: 9 }} style={{ background: LIVE, cornerRadius: 4.5 }} />
+      <Text {...font.button} color={night.moon} numberOfLines={1} iosRenderer="core-text">
+        Listening
+      </Text>
+      <Text {...font.subtitle} color={MOON_SOFT} numberOfLines={1} iosRenderer="core-text" layout={{ minWidth: 32 }}>
+        {clock(seconds)}
+      </Text>
+    </View>
+  )
+}
+
+/** Dark Liquid Glass as a layer behind a chip's content: content placed inside the glass loses its colour. */
+function Backing({ radius }: { radius: number }) {
+  return <LiquidGlassView colorScheme="dark" isUserInteractionEnabled={false} style={{ cornerRadius: radius }} layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} />
+}
+
+/** NitroUI has no accessibility props: a transparent label carries the words for VoiceOver. */
+function Hidden({ children }: { children: string }) {
+  return (
+    <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+      {children}
+    </Text>
   )
 }
 
@@ -85,19 +134,21 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice | null; onD
 }
 
 /**
- * Her name at the top, on glass: tap it for the five, and pick one to call her in. While you talk
- * it says Listening instead.
+ * Her face and name at the top left, on dark glass: tap it for the five, and pick one to call her
+ * in. It stays put while you talk (Listening shows at the top right) but doesn't open then.
  */
 export function NameChip({ agent, listening, open, onToggle }: { agent: Agent; listening: boolean; open: boolean; onToggle: () => void }) {
   const tap = useTap(listening ? undefined : onToggle)
   const chevron = symbol(open ? 'chevron.up' : 'chevron.down')
   return (
-    <LiquidGlassView interactive={!listening} colorScheme="dark" gestureRecognizers={tap} style={{ cornerRadius: 22 }} layout={{ height: 44, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <Text {...font.navTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text">
-        {listening ? 'Listening' : agent.displayName}
+    <View gestureRecognizers={tap} layout={{ height: 44, paddingLeft: 5, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+      <Backing radius={22} />
+      <Face agent={agent} size={34} />
+      <Text {...font.navTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text" layout={{ flexShrink: 1 }}>
+        {agent.displayName}
       </Text>
-      {!listening && chevron ? <Image image={chevron} resizeMode="contain" layout={{ width: 11, height: 11 }} style={{ tintColor: 0xece9f4bf }} /> : null}
-    </LiquidGlassView>
+      {chevron ? <Image image={chevron} resizeMode="contain" layout={{ width: 11, height: 11 }} style={{ tintColor: MOON_SOFT, opacity: listening ? 0.4 : 1 }} /> : null}
+    </View>
   )
 }
 

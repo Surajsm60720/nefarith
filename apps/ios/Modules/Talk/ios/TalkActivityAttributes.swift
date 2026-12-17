@@ -9,12 +9,16 @@ public struct TalkActivityAttributes: ActivityAttributes {
         /// listening, sending, thinking, speaking, done or trouble.
         public var phase: String
         /// Her line as it plays, what you said (live words while listening), or a short notice.
+        /// The app clamps it to 180 characters before pushing, so the payload stays well under
+        /// ActivityKit's 4 KB.
         public var caption: String
         public var agentId: String
         /// While listening: the last ~16 mic levels (0...1, oldest first), pushed about once a
         /// second; the widget draws the ribbons from them and iOS animates between pushes.
         public var levels: [Double]
-        /// While she works: the hub's `status` label ("Checking your calendar").
+        /// The hub's `status` label for this turn's tool step ("Checking your calendar"), kept
+        /// while she replies so her steps read Thinking ✓ → Checking your calendar ✓ → Replying.
+        /// Empty when the turn used no tool. Cleared when you next talk.
         public var status: String
         /// When this listen began, for the timer.
         public var since: Date?

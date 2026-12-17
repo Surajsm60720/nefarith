@@ -99,3 +99,40 @@ function readRoute(): AudioRoute {
     return { kind: 'none', name: '' }
   }
 }
+
+/**
+ * The time-of-day chip's few seconds: true for `ms` after the Stage mounts and each time the app
+ * comes back to the front, then false. The hour is read when it starts.
+ */
+export function useOpeningMoment(ready: boolean, ms = 4000): { showing: boolean; hour: number } {
+  const [moment, setMoment] = useState(() => ({ showing: true, hour: new Date().getHours() }))
+  useEffect(() => {
+    // The few seconds start once she's reachable, so the chip isn't spent while still connecting.
+    if (!ready) return
+    let timer = setTimeout(() => setMoment((now) => ({ ...now, showing: false })), ms)
+    const app = talk.addOnEventListener((name, data) => {
+      if (name !== 'app' || !data.includes('"active"')) return
+      clearTimeout(timer)
+      setMoment({ showing: true, hour: new Date().getHours() })
+      timer = setTimeout(() => setMoment((now) => ({ ...now, showing: false })), ms)
+    })
+    return () => {
+      clearTimeout(timer)
+      app.remove()
+    }
+  }, [ready, ms])
+  return moment
+}
+
+/** Whole seconds since listening began, ticking once a second; 0 and no timer when not listening. */
+export function useListenSeconds(listening: boolean): number {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    setSeconds(0)
+    if (!listening) return
+    const start = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [listening])
+  return seconds
+}

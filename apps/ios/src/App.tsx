@@ -55,8 +55,8 @@ function Home() {
     <Tab.Navigator initialRouteName="Stage">
       <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats', tabBarIcon: { sfSymbol: 'bubble.left.and.bubble.right' } }} />
       <Tab.Screen name="Library" component={LibraryScreen} options={{ title: 'Library', tabBarIcon: { sfSymbol: 'books.vertical' } }} />
-      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'moon.stars' } }} />
-      <Tab.Screen name="Connections" component={ConnectionsTab} options={{ title: 'Connections', tabBarIcon: { sfSymbol: 'powerplug' } }} />
+      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'person.wave.2' } }} />
+      <Tab.Screen name="Connections" component={ConnectionsTab} options={{ title: 'Connectors', tabBarIcon: { sfSymbol: 'powerplug' } }} />
       <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings', tabBarIcon: { sfSymbol: 'gearshape' } }} />
     </Tab.Navigator>
   )

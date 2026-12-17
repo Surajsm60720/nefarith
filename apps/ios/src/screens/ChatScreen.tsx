@@ -14,7 +14,7 @@ import { useHubVersion } from '../sync'
 import { talk } from '../talk'
 import { hex, night, space } from '../theme'
 import { bodyFor, font, isJapanese } from '../typeScale'
-import { buildTimeline, type ChatEvent, type Message, type TimelineItem } from './chatTimeline'
+import { buildTimeline, clockTime, savedLabel, type ChatEvent, type Message, type TimelineItem } from './chatTimeline'
 
 /**
  * One chat, in her theme: her colours behind it, her bubbles, her mood under her name, and cards
@@ -45,7 +45,8 @@ const SHOWN = 300
 const NEAR_BOTTOM = 80
 /** How long the list takes to settle after it's pinned to its end or gets shorter. */
 const SETTLE_MS = 1500
-const HEADER = 56
+/** Back, her face with her name and mood under it, and More. */
+const HEADER = 92
 const COMPOSER = 52
 /** How far her sky fades past the header and the composer. */
 const FADE = 22
@@ -60,7 +61,7 @@ function createRows() {
         a.data.message.mood === b.data.message.mood &&
         a.data.theme === b.data.theme,
       mood: (a, b) => a.data.mood === b.data.mood && a.data.theme === b.data.theme,
-      event: (a, b) => a.data.event.title === b.data.event.title && a.data.event.text === b.data.event.text && a.data.event.undone === b.data.event.undone && a.data.theme === b.data.theme,
+      event: (a, b) => a.data.event.label === b.data.event.label && a.data.event.title === b.data.event.title && a.data.event.text === b.data.event.text && a.data.event.undone === b.data.event.undone && a.data.theme === b.data.theme,
     },
   })
 }
@@ -137,18 +138,17 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
       const next: ChatEvent[] = []
       for (const memory of memories) {
         if (memory.thread_id !== threadId || memory.status === 'archived') continue
-        next.push({ key: `memory-${memory.id}`, kind: 'memory', id: memory.id, title: memory.status === 'proposed' ? 'Wants to keep this' : 'Saved to memory', text: memory.content, at: memory.created_at, agentId: memory.agent_id, messageId: memory.message_id ?? null })
+        next.push({ key: `memory-${memory.id}`, kind: 'memory', id: memory.id, label: savedLabel('Memory', memory.created_at), title: memory.status === 'proposed' ? 'Wants to keep this' : 'Saved to memory', text: memory.content, at: memory.created_at, agentId: memory.agent_id, messageId: memory.message_id ?? null })
       }
       for (const reminder of [...reminders.pending, ...reminders.recent]) {
         const at = reminder.createdAt
         if (reminder.threadId !== threadId || !at) continue
-        const due = new Date(reminder.dueAt)
-        const time = Number.isNaN(due.getTime()) ? reminder.dueLocal : `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
-        next.push({ key: `reminder-${reminder.id}`, kind: 'reminder', id: reminder.id, title: `Reminder at ${time}`, text: reminder.text, at, agentId: reminder.agentId, messageId: reminder.messageId ?? null })
+        const time = clockTime(reminder.dueAt) || reminder.dueLocal
+        next.push({ key: `reminder-${reminder.id}`, kind: 'reminder', id: reminder.id, label: `Reminder for ${time}`, title: reminder.text, text: '', at, agentId: reminder.agentId, messageId: reminder.messageId ?? null })
       }
       for (const note of notes.notes) {
         if (note.threadId !== threadId) continue
-        next.push({ key: `note-${note.id}`, kind: 'note', id: note.id, title: 'Saved to notes', text: note.text.split('\n')[0] ?? note.text, at: note.createdAt, agentId: note.agentId })
+        next.push({ key: `note-${note.id}`, kind: 'note', id: note.id, label: savedLabel('Notes', note.createdAt), title: 'Saved to notes', text: note.text.split('\n')[0] ?? note.text, at: note.createdAt, agentId: note.agentId })
       }
       setEvents(next)
     } catch {
@@ -349,25 +349,28 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   )
 }
 
-/** Back, her face, her name with her mood under it, and More (rename or delete). */
+/** Back at the left, More (rename or delete) at the right; in the middle her face, her name, and her mood now in its colour. */
 function ChatHeader({ top, name, agentId, mood, onBack, onMore }: { top: number; name: string; agentId: string; mood: string | null; onBack: () => void; onMore?: () => void }) {
   const agent = agentFor(agentId)
   const info = moodInfo(mood)
   return (
-    <View layout={{ position: 'absolute', left: 14, right: 14, top, height: HEADER, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+    <View layout={{ position: 'absolute', left: 14, right: 14, top, height: HEADER, flexDirection: 'row', alignItems: 'flex-start', paddingTop: 2, gap: space.s }}>
       <Button title="Back" symbol="chevron.left" iconOnly glass onPress={onBack} />
-      <Face agent={agent} size={38} />
-      <View layout={{ flex: 1, gap: 0 }}>
-        <Text {...font.navTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text">
+      <View layout={{ flex: 1, alignItems: 'center', gap: 0 }}>
+        <View layout={{ marginBottom: 4 }}>
+          <Face agent={agent} size={44} />
+        </View>
+        <Text {...font.navTitle} color={night.moon} numberOfLines={1} textAlign="center" iosRenderer="core-text">
           {name}
         </Text>
         {mood ? (
-          <Text {...font.gloss} color={hex(info.caption)} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.captionStrong} color={hex(info.caption)} numberOfLines={1} textAlign="center" iosRenderer="core-text">
             {info.en}
           </Text>
         ) : null}
       </View>
-      {onMore ? <Button title="Rename or delete" symbol="ellipsis" iconOnly glass onPress={onMore} /> : null}
+      {/* Keeps her centred when there's no More. */}
+      {onMore ? <Button title="Rename or delete" symbol="ellipsis" iconOnly glass onPress={onMore} /> : <View layout={{ width: 44, height: 44 }} />}
     </View>
   )
 }
@@ -499,28 +502,42 @@ function MoodCaption({ mood }: { mood: string }) {
 
 const EVENT_SYMBOL: Record<ChatEvent['kind'], string> = { memory: 'brain.head.profile', reminder: 'bell.fill', note: 'bookmark.fill' }
 
-/** What she saved, in her colour with an edge all round, and Undo. */
+/**
+ * What she saved, on a dark card that stands apart from the bubbles: a round node with its symbol
+ * in her colour, a tiny line saying what and when, the thing itself, and Undo. Content, so no glass.
+ */
 const EventCard = memo(function EventCard({ event, theme, actions }: { event: ChatEvent; theme: ChatTheme; actions: Actions }) {
   const accent = hex(theme.accent)
   const undo = useTap(() => actions.undo(event))
   return (
-    <View layout={{ alignItems: 'center', paddingVertical: 4 }}>
-      <View layout={{ alignSelf: 'stretch', marginHorizontal: 22, paddingLeft: 12, paddingRight: 8, paddingTop: 8, paddingBottom: 11, borderWidth: 1, gap: 2 }} style={{ background: hex(theme.accent, 0.16), borderColor: hex(theme.accent, 0.55), cornerRadius: 16, cornerCurve: 'continuous' }}>
-        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
-          <Icon name={EVENT_SYMBOL[event.kind]} size={15} color={accent} />
-          <Text {...font.cardTitle} color={accent} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+    <View layout={{ paddingVertical: 3 }}>
+      <View
+        layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingLeft: 10, paddingRight: 12, paddingVertical: 10, borderWidth: 0.5 }}
+        style={{ background: 0x0e0a1085, borderColor: 0xffffff1f, cornerRadius: 20, cornerCurve: 'continuous' }}
+      >
+        <View layout={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center' }} style={{ background: hex(theme.accent, 0.24), cornerRadius: 18 }}>
+          <Icon name={EVENT_SYMBOL[event.kind]} size={17} color={accent} />
+        </View>
+        <View layout={{ flex: 1, gap: 0 }}>
+          {event.label ? (
+            <Text {...font.caption} color={0xffffff99} numberOfLines={1} iosRenderer="core-text">
+              {event.label}
+            </Text>
+          ) : null}
+          <Text {...font.cardTitle} color={0xffffffff} iosRenderer="label">
             {event.title}
           </Text>
-          {/* The card is content (no glass); its Undo is a control, so it's a small glass capsule. */}
-          <LiquidGlassView interactive colorScheme="dark" gestureRecognizers={undo} style={{ cornerRadius: 16 }} layout={{ height: 32, paddingHorizontal: 12, justifyContent: 'center' }}>
-            <Text {...font.button} color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
-              Undo
+          {event.text ? (
+            <Text {...font.subtitle} color={0xffffffc7} iosRenderer="label">
+              {event.text}
             </Text>
-          </LiquidGlassView>
+          ) : null}
         </View>
-        <Text {...font.subtitle} color={0xffffffff} iosRenderer="label">
-          {event.text}
-        </Text>
+        <View gestureRecognizers={undo} layout={{ height: 32, paddingHorizontal: 14, justifyContent: 'center' }} style={{ background: 0xffffff24, cornerRadius: 16 }}>
+          <Text {...font.button} color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
+            Undo
+          </Text>
+        </View>
       </View>
     </View>
   )

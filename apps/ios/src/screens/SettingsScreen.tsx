@@ -3,12 +3,12 @@ import { Linking } from 'nitro-ui-core'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
-import { Button, Card, Face, Footnote, Header, Icon, Page, relativeTime, Row, Section, Step, Toggle, useConfirm, usePalette } from '../components/ui'
+import { Button, Card, Face, Footnote, Header, Icon, Page, relativeTime, Row, RowSymbol, Section, Step, Toggle, useConfirm, usePalette } from '../components/ui'
 import { haptic } from '../native'
 import { hubFetch } from '../hub'
 import { refreshConnection, setSpeakReplies, unlink, useApp, type Agent } from '../state'
 import { talk } from '../talk'
-import { space } from '../theme'
+import { hex, space } from '../theme'
 import { languageTitle, useHubResource, type CastMember, type SharedSettings } from './settings/shared'
 import { SavedSpeechSection } from './settings/SavedSpeechSection'
 import { TalkOverSection } from './settings/TalkOverSection'
@@ -88,8 +88,9 @@ export function SettingsScreen() {
   return (
     <Page header={<Header title="Settings" />}>
       <Section header="Your Mac" footer={connection.state === 'online' ? `Using ${connection.url.replace(/^https?:\/\//, '')}` : undefined}>
-        <Row title={hubName} detail={status} value={connection.state === 'online' ? `${connection.ms} ms` : undefined} />
+        <Row icon={<RowSymbol name="wifi" color={hex('#64A8FF')} />} title={hubName} detail={status} value={connection.state === 'online' ? `${connection.ms} ms` : undefined} />
         <Row
+          icon={<RowSymbol name="cellularbars" color={hex('#6FC7C1')} />}
           title="Connection"
           detail={timings ? `Last reply: ${timings}` : 'Check how fast your Mac answers'}
           right={<Button title={checking ? 'Checking…' : 'Check'} small glass disabled={checking} onPress={() => void check()} />}
@@ -99,6 +100,7 @@ export function SettingsScreen() {
 
       <Section header="Talking" footer="Spoken messages always get a spoken reply.">
         <Row
+          icon={<RowSymbol name="mic.fill" color={hex('#FF6961')} />}
           title="Microphone"
           detail={mic === 'granted' ? 'Allowed' : mic === 'denied' ? 'Turned off in Settings' : 'Not asked yet'}
           right={
@@ -109,19 +111,21 @@ export function SettingsScreen() {
             )
           }
         />
-        <Row title="Read typed replies out loud" right={<Toggle on={speakReplies} onChange={setSpeakReplies} />} last />
+        <Row icon={<RowSymbol name="speaker.wave.2" color={hex('#FFC163')} />} title="Read typed replies out loud" right={<Toggle on={speakReplies} onChange={setSpeakReplies} />} last />
       </Section>
 
       <TalkOverSection />
 
       <Section header="Shared with your Mac" footer="Changes here show on your Mac and the web, and theirs show here.">
         <Row
+          icon={<RowSymbol name="text.bubble" color={hex('#64A8FF')} />}
           title="Language"
           detail={language ? `Replies: ${language}` : online ? 'Loading…' : 'Shown when your Mac is reachable'}
           chevron
           onPress={online ? () => navigation.push('Language') : undefined}
         />
         <Row
+          icon={<RowSymbol name="person.crop.circle" color={hex('#F0899B')} />}
           title="Nicknames"
           detail={names ?? (online ? 'Loading…' : 'Shown when your Mac is reachable')}
           right={<FaceStack agents={agents} />}
@@ -175,6 +179,9 @@ function useActionButtonLastUsed(): number {
   return at
 }
 
+/** The Action button's orange. */
+const ACTION = hex('#FF9F0A')
+
 /**
  * iOS doesn't let apps see what the Action button is set to, so it counts as set up once it has
  * started a conversation here. Until then, the steps; after, they fold under "How to change it".
@@ -196,13 +203,13 @@ function ActionButtonSection({ lastUsed }: { lastUsed: number }) {
     <Section header="Action button" footer={used ? 'Press and hold it to talk, even with the screen locked.' : 'iPhone 15 Pro and later. iOS only lets you set this yourself.'}>
       {used ? (
         <>
-          <Row title="Set up" detail={`Last used ${relativeTime(new Date(lastUsed).toISOString())}`} right={<Icon name="checkmark.circle.fill" size={20} color={palette.good} />} />
-          <Row title="How to change it" right={<Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />} onPress={() => setOpen((was) => !was)} last={!open} />
+          <Row icon={<RowSymbol name="mic.fill" color={ACTION} />} title="Set up" detail={`Last used ${relativeTime(new Date(lastUsed).toISOString())}`} right={<Icon name="checkmark.circle.fill" size={20} color={palette.good} />} />
+          <Row icon={<RowSymbol name="info.circle" color={hex('#A29DB3')} />} title="How to change it" right={<Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />} onPress={() => setOpen((was) => !was)} last={!open} />
           {open ? steps : null}
         </>
       ) : (
         <>
-          <Row title="Press and hold it to talk, even with the screen locked." />
+          <Row icon={<RowSymbol name="mic.fill" color={ACTION} />} title="Press and hold it to talk, even with the screen locked." />
           {steps}
         </>
       )}

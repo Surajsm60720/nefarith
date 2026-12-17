@@ -1,10 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigation, type StackNavigationProp, type TabNavigationProp } from 'nitro-ui-navigation'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { createListDataSource, Image, Keyboard, List, Text, useSafeAreaInsets, View, type ListRenderers } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { SearchField } from '../components/library-ui'
-import { Button, Callout, Duo, Face, Header, Icon, sfSymbol, usePalette, useTap, useTapAndHold, type Palette } from '../components/ui'
+import { Button, Callout, Duo, Face, Header, sfSymbol, usePalette, useTap, useTapAndHold, type Palette } from '../components/ui'
 import { familyColor, LEGEND, moodRuns, moodRunsLabel, type MoodRun } from '../companions'
 import { HubError, hubJson } from '../hub'
 import { chats as chatApi, messageOf, type DeletedChat } from '../library'
@@ -63,7 +63,7 @@ type Actions = {
 }
 
 type Rows = {
-  top: { actions: Actions; starting: boolean }
+  top: { actions: Actions; starting: boolean; mac: string }
   search: { actions: Actions }
   legend: null
   note: { kind: 'text' | 'problem'; text: string; retry?: Actions }
@@ -77,7 +77,7 @@ type Rows = {
 function createRows() {
   return createListDataSource<Rows>({
     isContentEqualByType: {
-      top: (a, b) => a.data.starting === b.data.starting,
+      top: (a, b) => a.data.starting === b.data.starting && a.data.mac === b.data.mac,
       search: () => true,
       legend: () => true,
       note: (a, b) => a.data.text === b.data.text && a.data.kind === b.data.kind,
@@ -102,6 +102,7 @@ export function ChatsScreen() {
   const turns = useApp((s) => s.turns)
   const online = useApp((s) => s.connection.state === 'online')
   const agents = useApp((s) => s.agents)
+  const mac = useApp((s) => (s.connection.state === 'unpaired' ? '' : s.connection.hub.name))
   const live = useHubVersion(['threads', 'reminder'])
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [starting, setStarting] = useState(false)
@@ -219,7 +220,7 @@ export function ChatsScreen() {
   const undoLeft = restorable.length ? Math.max(1, Math.ceil((Math.min(...restorable.map((chat) => Date.parse(chat.purgeAt))) + deleted.skew - now) / 1000)) : 0
   useEffect(() => {
     type Item = Parameters<typeof source.replaceData>[0][number]
-    const items: Item[] = [{ type: 'top', key: 'top', data: { actions, starting } }]
+    const items: Item[] = [{ type: 'top', key: 'top', data: { actions, starting, mac } }]
     if (load.kind === 'ready' && count > 0) {
       items.push({ type: 'search', key: 'search', data: { actions } })
       if (!trimmed) items.push({ type: 'legend', key: 'legend', data: null })
@@ -262,7 +263,7 @@ export function ChatsScreen() {
     }
     source.replaceData(items, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, actions, load, starting, trimmed, search, restorable.length, undoLeft, undoing, undoError, agents])
+  }, [source, actions, load, starting, mac, trimmed, search, restorable.length, undoLeft, undoing, undoError, agents])
 
   return (
     <View layout={{ flex: 1 }} style={{ background: palette.background }}>
@@ -280,10 +281,10 @@ export function ChatsScreen() {
 }
 
 const renderers: ListRenderers<Rows> = {
-  top: ({ item }) => <Top actions={item.data.actions} starting={item.data.starting} />,
+  top: ({ item }) => <Top actions={item.data.actions} starting={item.data.starting} mac={item.data.mac} />,
   search: ({ item }) => (
-    <View layout={{ paddingHorizontal: 16, paddingTop: space.m, paddingBottom: space.s }}>
-      <SearchField placeholder="Search chats" onChange={item.data.actions.search} />
+    <View layout={{ paddingHorizontal: 16, paddingTop: space.m, paddingBottom: space.m }}>
+      <SearchField plain placeholder="Search chats" onChange={item.data.actions.search} />
     </View>
   ),
   legend: () => <Legend />,
@@ -299,11 +300,14 @@ const renderers: ListRenderers<Rows> = {
   ),
 }
 
-function Top({ actions, starting }: { actions: Actions; starting: boolean }) {
+/** Edit (delete old chats) at the left, new roundtable and new chat at the right; under the title, which Mac. */
+function Top({ actions, starting, mac }: { actions: Actions; starting: boolean; mac: string }) {
   return (
     <View layout={{ paddingHorizontal: 16 }}>
       <Header
         title="Chats"
+        subtitle={mac ? `On ${mac}` : undefined}
+        leading={<Button title="Edit" glass onPress={actions.cleanup} />}
         trailing={
           <>
             <Button title="Invite everyone" symbol="person.3" iconOnly glass disabled={starting} onPress={() => actions.start(true)} />
@@ -351,7 +355,7 @@ function Note({ kind, text, retry }: { kind: 'text' | 'problem'; text: string; r
 function UndoRow({ title, detail, busy, actions }: { title: string; detail: string; busy: boolean; actions: Actions }) {
   const palette = usePalette()
   return (
-    <View layout={{ marginHorizontal: 16, marginBottom: space.s, flexDirection: 'row', alignItems: 'center', gap: space.m, paddingLeft: 16, paddingRight: 10, paddingVertical: 10 }} style={{ background: palette.cell, cornerRadius: 16 }}>
+    <View layout={{ marginHorizontal: 14, marginBottom: space.s, flexDirection: 'row', alignItems: 'center', gap: space.m, paddingLeft: 16, paddingRight: 10, paddingVertical: 10 }} style={{ background: palette.cell, cornerRadius: 22, cornerCurve: 'continuous' }}>
       <View layout={{ flex: 1, gap: 1 }}>
         <Text {...font.row} color={palette.label} numberOfLines={1} iosRenderer="core-text">
           {title}
@@ -388,9 +392,9 @@ const ChatRow = memo(function ChatRow({ thread, label, actions }: { thread: Thre
     () => actions.edit(thread),
   )
   return (
-    <View gestureRecognizers={gestures} layout={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.m, paddingLeft: 16, paddingTop: 10 }}>
-      <View layout={{ marginTop: 2 }}>{roundtable && others[0] ? <Duo first={agent} second={others[0]} /> : <Face agent={agent} size={44} />}</View>
-      <View layout={{ flex: 1, paddingRight: 16, paddingBottom: 12, gap: 1 }}>
+    <RowCard gestures={gestures}>
+      {roundtable && others[0] ? <Duo first={agent} second={others[0]} size={FACE} /> : <Face agent={agent} size={FACE} />}
+      <View layout={{ flex: 1, gap: 1 }}>
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
           <Text {...font.row} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
             {name}
@@ -398,22 +402,34 @@ const ChatRow = memo(function ChatRow({ thread, label, actions }: { thread: Thre
           <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
             {label}
           </Text>
-          <Icon name="chevron.right" size={12} color={palette.tertiary} />
         </View>
-        <Text {...font.subtitle} color={palette.secondary} numberOfLines={2} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
           {chatPreview(thread)}
         </Text>
         {runs.length ? <MoodStrip runs={runs} palette={palette} /> : null}
-        <View layout={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 0.5 }} style={{ background: palette.line }} />
+      </View>
+    </RowCard>
+  )
+})
+
+const FACE = 52
+
+/** A chat as a plain rounded card on the page, with space between cards. */
+function RowCard({ gestures, children }: { gestures: ReturnType<typeof useTapAndHold>; children: ReactNode }) {
+  const palette = usePalette()
+  return (
+    <View layout={{ paddingHorizontal: 14, paddingBottom: space.s }}>
+      <View gestureRecognizers={gestures} layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingLeft: 12, paddingRight: 14, paddingVertical: 12 }} style={{ background: palette.cell, cornerRadius: 22, cornerCurve: 'continuous' }}>
+        {children}
       </View>
     </View>
   )
-})
+}
 
 /** Her moods through the chat, as a thin bar of runs. */
 function MoodStrip({ runs, palette }: { runs: MoodRun[]; palette: Palette }) {
   return (
-    <View layout={{ flexDirection: 'row', gap: 2, height: 3, marginTop: 9, maxWidth: 220 }}>
+    <View layout={{ flexDirection: 'row', gap: 2, height: 3, marginTop: 8, maxWidth: '70%' }}>
       {runs.map((run, index) => (
         <View key={index} layout={{ flex: run.weight, height: 3 }} style={{ background: familyColor(run.family, palette.dark), cornerRadius: 1.5 }} />
       ))}
@@ -432,11 +448,9 @@ const HitRow = memo(function HitRow({ result, actions }: { result: SearchResult;
   const tap = useTap(() => actions.open(result.thread, message?.id))
   const more = result.hits > 1 ? `, ${result.hits} matches` : ''
   return (
-    <View gestureRecognizers={tap} layout={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.m, paddingLeft: 16, paddingTop: 10 }}>
-      <View layout={{ marginTop: 2 }}>
-        <Face agent={agent} size={44} />
-      </View>
-      <View layout={{ flex: 1, paddingRight: 16, paddingBottom: 12, gap: 1 }}>
+    <RowCard gestures={tap}>
+      <Face agent={agent} size={FACE} />
+      <View layout={{ flex: 1, gap: 1 }}>
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
           <Text {...font.row} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
             {result.thread.title || 'New chat'}
@@ -448,9 +462,8 @@ const HitRow = memo(function HitRow({ result, actions }: { result: SearchResult;
         <Text {...font.subtitle} color={palette.secondary} numberOfLines={2} iosRenderer="label">
           {message ? `${who}: ${message.snippet}` : 'The title matches'}
         </Text>
-        <View layout={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 0.5 }} style={{ background: palette.line }} />
       </View>
-    </View>
+    </RowCard>
   )
 })
 

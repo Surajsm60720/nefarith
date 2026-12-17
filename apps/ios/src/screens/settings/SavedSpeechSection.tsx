@@ -1,5 +1,6 @@
-import { Row, Section } from '../../components/ui'
+import { Row, RowSymbol, Section } from '../../components/ui'
 import { useApp } from '../../state'
+import { hex } from '../../theme'
 import { useHubResource } from './shared'
 
 /** What the hub answers at /api/speech-cache/stats (apps/hub/speech-cache-routes.ts). */
@@ -39,7 +40,7 @@ export function SavedSpeechSection() {
           : 'Shown when your Mac is reachable'
   return (
     <Section header="Saved speech" footer="Lines she has said are kept on your Mac so they play at once. Change the space or clear it in the Mac’s Settings › Voice.">
-      <Row title="On your Mac" detail={detail} last />
+      <Row icon={<RowSymbol name="waveform" color={hex('#6FC7C1')} />} title="On your Mac" detail={detail} last />
     </Section>
   )
 }

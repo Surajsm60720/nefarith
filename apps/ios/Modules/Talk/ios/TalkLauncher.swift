@@ -182,7 +182,7 @@ public enum TalkLauncher {
     private static var pushedAt: CFTimeInterval = 0
     private static var liveText = ""
     private static var listeningSince: Date?
-    static let levelCount = 16
+    nonisolated static let levelCount = 16
 
     /// Mirrors the conversation into the Live Activity: phase changes, live words and levels,
     /// her working status, her lines, notices.
@@ -206,7 +206,8 @@ public enum TalkLauncher {
                 case "sending", "thinking":
                     levels = []
                     update(phase: "thinking", caption: liveText.isEmpty ? nil : liveText)
-                case "speaking": update(phase: phase, caption: nil, status: "")
+                // The tool step stays: her steps read ✓ Thinking ✓ Checking your calendar ● Replying.
+                case "speaking": update(phase: phase, caption: nil)
                 default: break
                 }
             case "level":
@@ -227,11 +228,11 @@ public enum TalkLauncher {
                 let label = json["label"] as? String ?? ""
                 let japanese = json["labelJa"] as? String ?? ""
                 let shown = LiveWords.locale.identifier.hasPrefix("ja") && !japanese.isEmpty ? japanese : label
-                if !shown.isEmpty { update(phase: "thinking", caption: nil, status: shown) }
+                if !shown.isEmpty { update(phase: "thinking", caption: nil, status: clamp(shown, to: statusLimit)) }
             case "agent":
                 if let agent = json["id"] as? String { remember(agent) }
             case "clip":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text, status: "") }
+                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text) }
             case "notice":
                 if let text = json["text"] as? String { show(trouble: text) }
             case "ended":
@@ -254,13 +255,15 @@ public enum TalkLauncher {
         update(phase: "trouble", caption: text, status: "")
     }
 
-    /// `caption`/`status` nil: keep what's shown. Levels go only with listening.
+    /// `caption`/`status` nil: keep what's shown. Levels go only with listening. Captions are
+    /// clamped (`captionLimit`) so the payload stays far under ActivityKit's 4 KB; the widget
+    /// shows at most two lines of it anyway.
     private static func update(phase: String, caption: String?, status: String? = nil) {
         guard let activity else { return }
         let current = shown ?? activity.content.state
         let state = TalkActivityAttributes.ContentState(
             phase: phase,
-            caption: caption ?? current.caption,
+            caption: caption.map { clamp($0, to: captionLimit, keepingEnd: phase == "listening") } ?? current.caption,
             agentId: lastAgent,
             levels: phase == "listening" ? levels : [],
             status: status ?? current.status,
@@ -268,8 +271,111 @@ public enum TalkLauncher {
         )
         guard state != current else { return }
         shown = state
+        #if DEBUG
+        if let size = try? JSONEncoder().encode(state).count, size > 3000 {
+            TalkDiagnostics.log("live activity state is \(size) bytes, near the 4 KB limit")
+        }
+        #endif
         Task { await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60))) }
     }
+
+    /// Characters, not bytes: 180 Japanese characters are about 540 bytes of UTF-8.
+    nonisolated static let captionLimit = 180
+    nonisolated static let statusLimit = 60
+
+    /// At most `limit` characters, cut at a space when one is near, with an ellipsis. Live words
+    /// keep their end (the newest words); her lines keep their start.
+    nonisolated static func clamp(_ text: String, to limit: Int, keepingEnd: Bool = false) -> String {
+        guard text.count > limit else { return text }
+        if keepingEnd {
+            var tail = Substring(text.suffix(limit - 1))
+            if let space = tail.firstIndex(of: " "), tail.distance(from: tail.startIndex, to: space) < 24 {
+                tail = tail[tail.index(after: space)...]
+            }
+            return "…" + tail
+        }
+        var head = Substring(text.prefix(limit - 1))
+        if let space = head.lastIndex(of: " "), head.distance(from: space, to: head.endIndex) < 24 {
+            head = head[..<space]
+        }
+        return head + "…"
+    }
+
+    #if DEBUG
+    /// `-NefTalkActivityDemo <which>` (debug builds): a Live Activity with made-up content, no
+    /// hub, mic or chat needed, for screenshots of each phase. `listening`, `thinking`, `tool`,
+    /// `longtool`, `replying` or `japanese` posts that one state and leaves it up (lock the phone
+    /// or go Home to see it; Stop on it ends it). `YES` steps through listening → thinking →
+    /// "Checking your calendar" → replying, about five seconds each, then a turn with no tool,
+    /// for as long as iOS keeps the app running in the background (about 30 s after you leave
+    /// it), then ends.
+    static func demo(_ which: String) {
+        Task {
+            for old in Activity<TalkActivityAttributes>.activities { await old.end(nil, dismissalPolicy: .immediate) }
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                TalkDiagnostics.log("demo: live activities are off")
+                return
+            }
+            let agent = lastAgent
+            let since = Date()
+            let wave: [Double] = [0.1, 0.3, 0.55, 0.4, 0.7, 0.35, 0.2, 0.5, 0.8, 0.45, 0.3, 0.6, 0.25, 0.4, 0.15, 0.1]
+            func state(_ name: String, step: Int = 0) -> TalkActivityAttributes.ContentState {
+                let heard = "Am I free Friday night?"
+                switch name {
+                case "listening":
+                    let words = "Am I free Friday night? And remind me to book the table".split(separator: " ")
+                    let shown = words.prefix(min(words.count, 3 + step * 2)).joined(separator: " ")
+                    let levels = (0..<levelCount).map { wave[($0 + step * 3) % wave.count] }
+                    return .init(phase: "listening", caption: shown, agentId: agent, levels: levels, since: since)
+                case "thinking":
+                    return .init(phase: "thinking", caption: heard, agentId: agent)
+                case "tool":
+                    return .init(phase: "thinking", caption: heard, agentId: agent, status: "Checking your calendar")
+                case "longtool":
+                    return .init(phase: "thinking", caption: heard, agentId: agent,
+                                 status: clamp("Searching your notes for the restaurant from last month", to: statusLimit))
+                case "japanese":
+                    return .init(phase: "speaking", caption: clamp("金曜の夜は六時から空いてるよ。四時に歯医者があるけど、それまでには終わるはず。木曜に予約のこと、声かけるね。天気も見ておくよ。", to: captionLimit),
+                                 agentId: agent, status: "Checking your calendar")
+                case "replying-notool":
+                    return .init(phase: "speaking", caption: "It's a quiet week. Nothing on Friday at all, so the evening is yours.", agentId: agent)
+                default:
+                    return .init(phase: "speaking", caption: clamp("Friday's free from six. You've got the dentist at four, so you'll be done in time. I'll remind you on Thursday to book the table, and I'll check the weather for you too so you know whether to sit outside.", to: captionLimit),
+                                 agentId: agent, status: "Checking your calendar")
+                }
+            }
+            let first = which.lowercased() == "yes" ? state("listening") : state(which.lowercased())
+            let demoActivity: Activity<TalkActivityAttributes>
+            do {
+                demoActivity = try Activity.request(
+                    attributes: TalkActivityAttributes(hubName: "Demo"),
+                    content: ActivityContent(state: first, staleDate: nil),
+                    pushType: nil
+                )
+            } catch {
+                TalkDiagnostics.log("demo: live activity failed: \(error)")
+                return
+            }
+            TalkDiagnostics.log("demo: live activity up (\(which))")
+            guard which.lowercased() == "yes" else { return }
+            let hold = UIApplication.shared.beginBackgroundTask(withName: "nef.activityDemo")
+            let script: [(String, Int, Double)] = [
+                ("listening", 1, 1.5), ("listening", 2, 1.5), ("listening", 3, 1.5),
+                ("thinking", 0, 4), ("tool", 0, 5), ("replying", 0, 6),
+                ("listening", 0, 3), ("thinking", 0, 4), ("replying-notool", 0, 5),
+            ]
+            for (name, step, seconds) in script {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard demoActivity.activityState == .active else { break }
+                await demoActivity.update(ActivityContent(state: state(name, step: step), staleDate: nil))
+            }
+            try? await Task.sleep(for: .seconds(5))
+            await demoActivity.end(nil, dismissalPolicy: .immediate)
+            TalkDiagnostics.log("demo: done")
+            if hold != .invalid { UIApplication.shared.endBackgroundTask(hold) }
+        }
+    }
+    #endif
 
     /// The conversation ended: every Talk activity goes, at once, or after a few seconds when
     /// it's showing why (`ActivityRule.dismissal`). Held open with a background task so the end
