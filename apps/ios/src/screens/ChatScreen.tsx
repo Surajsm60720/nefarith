@@ -53,7 +53,7 @@ const PIN_MS = 600
 /** Within this many points of the bottom counts as "at the bottom". */
 const NEAR_BOTTOM = 80
 /** Back, her face with her name and mood under it, and More. */
-const HEADER = 92
+const HEADER = 104
 const COMPOSER = 52
 /** Messages fade out over this many points as they scroll down to the composer. */
 const COMPOSER_FADE = 24
@@ -330,10 +330,10 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   // The keyboard inset is what it covers above the safe area, so the two add (useKeyboardInset).
   const floor = insets.bottom + keyboard
   const dock = floor + space.s + COMPOSER + space.xs
-  // Nothing sits behind her face, name and mood: the messages themselves fade out just under her
-  // mood line (HEADER ends 4 pt below it), easing in, and are gone behind it, so the header floats
-  // on her sky with no band of its own.
-  const clear = top
+  // Messages scroll on under her face and the glass name capsule (as in Messages), fading as they
+  // go: faint behind her face, gone under the status bar. At rest the oldest one sits below the
+  // capsule (the list's own padding).
+  const clear = Math.max(0, insets.top - HEADER_FADE / 2)
 
   return (
     <View layout={{ flex: 1 }} style={{ background: { type: 'linear-gradient', colors: theme.sky.map((color) => hex(color)), start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}>
@@ -342,7 +342,8 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         maskElement={
           <View layout={{ flex: 1 }}>
             <View layout={{ height: clear }} />
-            <View layout={{ height: HEADER_FADE }} style={{ background: { type: 'linear-gradient', colors: [0x00000000, 0x0000004d, 0x000000ff], locations: [0, 0.5, 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }} />
+            {/* Faint behind her face, half there behind the capsule, whole just below it. */}
+            <View layout={{ height: top - clear + space.s }} style={{ background: { type: 'linear-gradient', colors: [0x00000000, 0x00000026, 0x00000066, 0x000000ff], locations: [0, 0.45, 0.75, 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }} />
             <View layout={{ flex: 1 }} style={{ background: 0x000000ff }} />
             <View layout={{ height: COMPOSER_FADE }} style={{ background: { type: 'linear-gradient', colors: [0x000000ff, 0x0000004d, 0x00000000], locations: [0, 0.5, 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }} />
             <View layout={{ height: dock }} />
@@ -355,7 +356,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         anchorItem={anchor}
         estimatedItemSize={estimate.current ?? 64}
         // Upside down: its top padding sits over the composer, its bottom under her name.
-        contentPadding={{ top: dock + COMPOSER_FADE + space.xs, bottom: clear + HEADER_FADE, left: 14, right: 14 }}
+        contentPadding={{ top: dock + COMPOSER_FADE + space.xs, bottom: top + space.s, left: 14, right: 14 }}
         onScroll={(event) => {
           scroll.current = event.contentOffset.y
           // Back at the newest: let in what was held.
@@ -407,25 +408,35 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   )
 }
 
-/** Back at the left, More (rename or delete) at the right; in the middle her face, her name, and her mood now in its colour. */
+/**
+ * Back at the left, More (rename or delete) at the right; in the middle her face on its own, and
+ * under it, overlapping its edge, her name and her mood now in a glass capsule (as in Messages).
+ * No band behind any of it: messages scroll underneath.
+ */
 function ChatHeader({ top, name, agentId, mood, onBack, onMore }: { top: number; name: string; agentId: string; mood: string | null; onBack: () => void; onMore?: () => void }) {
   const agent = agentFor(agentId)
   const info = moodInfo(mood)
   return (
     <View layout={{ position: 'absolute', left: 14, right: 14, top, height: HEADER, flexDirection: 'row', alignItems: 'flex-start', paddingTop: 2, gap: space.s }}>
       <Button title="Back" symbol="chevron.left" iconOnly glass onPress={onBack} />
-      <View layout={{ flex: 1, alignItems: 'center', gap: 0 }}>
-        <View layout={{ marginBottom: 4 }}>
-          <Face agent={agent} size={44} />
-        </View>
-        <Text {...font.navTitle} color={night.moon} numberOfLines={1} textAlign="center" iosRenderer="core-text">
-          {name}
-        </Text>
-        {mood ? (
-          <Text {...font.captionStrong} color={hex(info.caption)} numberOfLines={1} textAlign="center" iosRenderer="core-text">
-            {info.en}
+      <View layout={{ flex: 1, alignItems: 'center' }}>
+        <Face agent={agent} size={56} />
+        <LiquidGlassView
+          colorScheme="dark"
+          // A dark tint so her name reads over a light bubble scrolling behind it.
+          tintColor={0x0e1014b8}
+          style={{ cornerRadius: 20 }}
+          layout={{ marginTop: -10, minHeight: 40, maxWidth: '100%', paddingHorizontal: 16, paddingVertical: 5, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Text {...font.navTitle} color={night.moon} numberOfLines={1} textAlign="center" iosRenderer="core-text">
+            {name}
           </Text>
-        ) : null}
+          {mood ? (
+            <Text {...font.captionStrong} color={hex(info.caption)} numberOfLines={1} textAlign="center" iosRenderer="core-text">
+              {info.en}
+            </Text>
+          ) : null}
+        </LiquidGlassView>
       </View>
       {/* Keeps her centred when there's no More. */}
       {onMore ? <Button title="Rename or delete" symbol="ellipsis" iconOnly glass onPress={onMore} /> : <View layout={{ width: 44, height: 44 }} />}
