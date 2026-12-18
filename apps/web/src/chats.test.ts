@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchEnds, batchesFromPending, chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, liveBatches, olderThan, undoAll, undoText, type UndoBatch } from "./chats.ts";
+import { batchEnds, batchesFromPending, chatName, chatPreview, chatTime, chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, liveBatches, olderThan, undoAll, undoText, type UndoBatch } from "./chats.ts";
 
 const NOW = new Date(2026, 11, 1, 15, 0).getTime();
 const daysAgo = (n: number, hour = 12) => {
@@ -126,5 +126,32 @@ describe("Undo after a reload", () => {
     expect(batches).toEqual([]);
     const skewed = batchesFromPending([row("b", "2026-12-02T10:00:10.000Z")], hubNow, 30_000, 999_999_999);
     expect(batchEnds(skewed[0]!) - 999_999_999).toBe(19_000);
+  });
+});
+
+describe("a Past chats row", () => {
+  const nameOf = (id: string | null | undefined) => ({ nef: "Nefarith", yuri: "Yuri" })[id ?? ""] ?? "Nefarith";
+  const base = { id: "a", title: "Hey Nef, it's…", long_session: 0, active_agent_id: "yuri", message_count: 4 };
+
+  it("says the time the iPhone way", () => {
+    const now = new Date(NOW);
+    expect(chatTime(new Date(2026, 11, 1, 9, 5).toISOString(), now)).toBe("09:05");
+    expect(chatTime(daysAgo(1), now)).toBe("Yesterday");
+    expect(chatTime(new Date(2026, 10, 28, 12).toISOString(), now)).toBe("Sat");
+    expect(chatTime(new Date(2026, 10, 6, 12).toISOString(), now)).toBe("6 Nov");
+    expect(chatTime(undefined, now)).toBe("");
+  });
+
+  it("is named for who it's with until you name it", () => {
+    expect(chatName(base, nameOf)).toBe("Yuri");
+    expect(chatName({ ...base, roundtable: 1 }, nameOf)).toBe("Roundtable");
+    expect(chatName({ ...base, title: "Trip", title_set: 1 }, nameOf)).toBe("Trip");
+  });
+
+  it("previews the newest message, marking yours and who spoke at a table", () => {
+    expect(chatPreview({ ...base, preview: "Fine.\n I'll  remind you", preview_role: "assistant" }, nameOf)).toBe("Fine. I'll remind you");
+    expect(chatPreview({ ...base, preview: "eggs?", preview_role: "user" }, nameOf)).toBe("You: eggs?");
+    expect(chatPreview({ ...base, roundtable: 1, preview: "Long walk.", preview_role: "assistant", preview_agent_id: "yuri" }, nameOf)).toBe("Yuri: Long walk.");
+    expect(chatPreview({ ...base, message_count: 0, preview: "" }, nameOf)).toBe("Nothing said yet");
   });
 });

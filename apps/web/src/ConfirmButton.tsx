@@ -22,6 +22,8 @@ export function ConfirmButton(props: {
   confirmAriaLabel?: string;
   /** Defaults to a quiet button (`btn btn-quiet`). */
   baseClass?: string;
+  /** "menuitem" inside a menu. */
+  role?: string;
 }) {
   const [armed, setArmed] = useState(false);
   const timer = useRef<number | null>(null);
@@ -42,6 +44,7 @@ export function ConfirmButton(props: {
     <>
       <button
         type="button"
+        role={props.role}
         className={`${base}${props.className ? ` ${props.className}` : ""}${armed ? " armed" : ""}`}
         disabled={props.disabled}
         aria-disabled={props.busy || undefined}

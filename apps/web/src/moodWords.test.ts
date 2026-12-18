@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatTheme, moodBubble, moodTurns } from "./moodWords.ts";
+import { chatTheme, moodBubble, moodFamily, moodRuns, moodRunsLabel, moodTurns } from "./moodWords.ts";
 
 describe("mood words in a chat", () => {
   it("puts a word above her line when her mood word changes, not before a calm first reply", () => {
@@ -28,5 +28,24 @@ describe("mood words in a chat", () => {
     expect(moodBubble(nef, "happy")).toBe(nef.bubble);
     expect(moodBubble(nef, "flustered")).toBe("#FFE1EA");
     expect(chatTheme("nobody")).toBe(nef);
+  });
+});
+
+describe("the Chats mood strip", () => {
+  it("merges replies in a row in one family, and counts no mood as calm", () => {
+    expect(moodRuns(["neutral", null, "happy", "laughing", "tsundere", "scared", "angry"])).toEqual([
+      { family: "calm", weight: 2 },
+      { family: "happy", weight: 2 },
+      { family: "flustered", weight: 1 },
+      { family: "hurt", weight: 2 },
+    ]);
+    expect(moodRuns([])).toEqual([]);
+    expect(moodFamily("whisper")).toBe("whisper");
+    expect(moodFamily("something new")).toBe("calm");
+  });
+
+  it("reads the strip out in words", () => {
+    expect(moodRunsLabel(moodRuns(["neutral", "happy", "flustered"]))).toBe("Calm, then happy, then flustered");
+    expect(moodRunsLabel([])).toBe("");
   });
 });

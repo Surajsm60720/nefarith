@@ -1041,16 +1041,6 @@
   font-size: 0.88rem;
 }
 
-/* New chat and Invite everyone: capsules with their glyphs. */
-.new-chat,
-.invite-everyone {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border-radius: 999px;
-}
-
 /* ---------- A browser's Settings sheet ---------- */
 
 .sheet-backdrop {
@@ -1289,8 +1279,6 @@
   .cast-row,
   .mini-seg button,
   .sheet-done,
-  .new-chat,
-  .invite-everyone,
   .memory-kind,
   .chat-card-undo {
     min-height: 44px;

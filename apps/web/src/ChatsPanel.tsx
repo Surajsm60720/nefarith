@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import {
   PRUNE_CHOICES,
   TITLE_MAX,
@@ -8,6 +8,9 @@ import {
   batchEnds,
   batchesFromPending,
   focusAfterRemoval,
+  chatName,
+  chatPreview,
+  chatTime,
   lastActiveLabel,
   liveBatches,
   olderThan,
@@ -19,6 +22,7 @@ import {
 } from "./chats.ts";
 import type { DeleteOutcome, DeleteRequest, RestoreOutcome } from "./chatActions.ts";
 import type { CastAgent } from "./cast.ts";
+import { ChatFace, MoodLegend, MoodStrip, PanelMenu, useLongPress, type MenuAt } from "./ChatRow.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { Face } from "./faces.tsx";
 import { Icon } from "./icons.tsx";
@@ -51,35 +55,6 @@ type Props = {
 const MEMORIES_STAY = "Saved memories stay.";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-function PencilGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path
-        d="M10.8 2.2a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3l-7.6 7.6-3.4.8.8-3.4z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function BinGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-      <path
-        d="M2.5 4.2h11M6.2 4.2V2.8h3.6v1.4M3.9 4.2l.7 9h6.8l.7-9M6.6 6.6v4.4M9.4 6.6v4.4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 /** Past chats: open, start, rename and delete them, one at a time or several at once. */
 export function ChatsPanel({
@@ -125,6 +100,10 @@ export function ChatsPanel({
   const rows = useRef(new Map<string, HTMLElement>());
   const newRef = useRef<HTMLButtonElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  /** The "…" menu (Select, Delete old chats) and a row's own menu (right-click, a long press). */
+  const [moreAt, setMoreAt] = useState<MenuAt | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ id: string; at: MenuAt } | null>(null);
 
   const busyId = busy ? activeId : null;
   const going = useMemo(
@@ -226,7 +205,7 @@ export function ChatsPanel({
         { ids: outcome.deleted, titles: batchTitles, undoMs: outcome.undoMs, at: Date.now() },
       ]);
       if (outcome.warning) setError(outcome.warning);
-      say(`${text} Undo is under the list for ${Math.round(outcome.undoMs / 1000)} seconds.`);
+      say(`${text} Undo is at the top of the list for ${Math.round(outcome.undoMs / 1000)} seconds.`);
       setSelecting(false);
       setSelected(new Set());
       setPruneOpen(false);
@@ -327,51 +306,160 @@ export function ChatsPanel({
     else rows.current.delete(id);
   };
 
+  const fallback = { id: "nef", displayName: "Nefarith", accent: "#0a5c5c" } as const;
+  const agentOf = (id: string | null | undefined) => cast.find((member) => member.id === id) ?? cast[0] ?? fallback;
+  const nameOf = (id: string | null | undefined) => agentOf(id).displayName;
+  const clock = new Date();
+  const showLegend = !selecting && chats.some((chat) => chat.moods?.length);
+
+  function startSelecting(on: boolean) {
+    setSelecting(on);
+    setSelected(new Set());
+    setRenamingId(null);
+    setPruneOpen(false);
+    setError("");
+    if (on) setFocusTarget(chats[0]?.id ?? "new");
+  }
+
+  function openPrune() {
+    void onRefresh().catch(() => {});
+    setSelecting(false);
+    setPruneOpen(true);
+    window.setTimeout(() => document.querySelector<HTMLElement>("#chats-prune select")?.focus(), 0);
+  }
+
+  const openRowMenu = (chat: ChatSummary, x: number, y: number, from: HTMLElement | null) => {
+    setMoreAt(null);
+    setRowMenu({ id: chat.id, at: { x, y, from } });
+  };
+
+  const onRowContext = (event: MouseEvent<HTMLElement>, chat: ChatSummary) => {
+    event.preventDefault();
+    const from = rows.current.get(chat.id) ?? null;
+    // From the keyboard (the menu key, Shift+F10) there's no pointer: open it under the row's name.
+    if (event.clientX === 0 && event.clientY === 0 && from) {
+      const box = from.getBoundingClientRect();
+      openRowMenu(chat, box.left + 56, box.top + 28, from);
+    } else openRowMenu(chat, event.clientX, event.clientY, from);
+  };
+
+  const hold = useLongPress((x, y, target) => {
+    const id = target.dataset.chat;
+    const chat = id ? chats.find((one) => one.id === id) : undefined;
+    if (chat) openRowMenu(chat, x, y, rows.current.get(chat.id) ?? null);
+  });
+
+  const menuChat = rowMenu ? chats.find((chat) => chat.id === rowMenu.id) : undefined;
+
+  /** Face, name, time, two lines of her newest message and her mood strip: one row of the iPhone's list. */
+  const rowBody = (chat: ChatSummary, locked: boolean, goes: boolean) => {
+    const agent = agentOf(chat.active_agent_id);
+    const second = chat.roundtable ? cast.find((member) => member.id !== agent.id) : undefined;
+    return (
+      <>
+        <ChatFace agent={agent} second={second} />
+        <span className="thread-text">
+          <span className="thread-top">
+            <span className="thread-title">{chatName(chat, nameOf)}</span>
+            <span className="thread-when" title={lastActiveLabel(chat.last_active_at)}>
+              {marked?.has(chat.id) ? <span className="thread-dot" aria-hidden="true" /> : null}
+              {locked ? "Answering now" : chatTime(chat.last_active_at, clock)}
+            </span>
+          </span>
+          <span className="thread-preview">
+            {marked?.has(chat.id) ? <span className="thread-mark">Reminder went off · </span> : null}
+            {goes ? <span className="thread-going">Will be deleted · </span> : null}
+            {chatPreview(chat, nameOf)}
+          </span>
+          <MoodStrip moods={chat.moods} />
+        </span>
+      </>
+    );
+  };
+
   return (
     <div className="chats-panel">
-      <div className="chats-start">
-        <button ref={newRef} type="button" className="new-chat" onClick={onNew} disabled={busy}>
-          <Icon name="compose" size={16} />
-          New chat
-        </button>
-        {onInvite ? (
-          <button type="button" className="invite-everyone" onClick={onInvite} disabled={busy}>
-            <Icon name="people" size={16} />
-            Invite everyone
-          </button>
-        ) : null}
-      </div>
-
-      {chats.length ? (
-        <div className="chats-tools">
-          <button
-            type="button"
-            className="btn chats-tool"
-            aria-pressed={selecting}
-            onClick={() => {
-              setSelecting((on) => !on);
-              setSelected(new Set());
-              setRenamingId(null);
-              setPruneOpen(false);
-              setError("");
-            }}
-          >
-            {selecting ? "Cancel" : "Select"}
-          </button>
-          {selecting ? null : (
+      <div className="chats-bar">
+        {chats.length ? (
+          selecting ? (
+            <button type="button" className="chats-pill" onClick={() => startSelecting(false)}>
+              Cancel
+            </button>
+          ) : (
             <button
+              ref={moreRef}
               type="button"
-              className="btn chats-tool"
-              aria-expanded={pruneOpen}
-              aria-controls="chats-prune"
-              onClick={() => {
-                if (!pruneOpen) void onRefresh().catch(() => {});
-                setPruneOpen((open) => !open);
+              className="chats-round"
+              aria-label="More"
+              title="More"
+              aria-haspopup="menu"
+              aria-expanded={moreAt != null}
+              onClick={(event) => {
+                if (moreAt) return setMoreAt(null);
+                const box = event.currentTarget.getBoundingClientRect();
+                setRowMenu(null);
+                setMoreAt({ x: box.left, y: box.bottom + 6, from: event.currentTarget });
               }}
             >
-              Delete old chats
+              <Icon name="ellipsis" size={18} />
             </button>
-          )}
+          )
+        ) : null}
+        <span className="chats-bar-end">
+          {onInvite ? (
+            <button type="button" className="chats-round" aria-label="Invite everyone" title="Invite everyone" onClick={onInvite} disabled={busy}>
+              <Icon name="people" size={17} />
+            </button>
+          ) : null}
+          <button ref={newRef} type="button" className="chats-round chats-new" aria-label="New chat" title="New chat" onClick={onNew} disabled={busy}>
+            <Icon name="compose" size={17} />
+          </button>
+        </span>
+      </div>
+
+      {moreAt ? (
+        <PanelMenu at={moreAt} label="Past chats" onClose={() => setMoreAt(null)}>
+          <button
+            type="button"
+            role="menuitem"
+            className="panel-menu-item"
+            onClick={() => {
+              setMoreAt(null);
+              startSelecting(true);
+            }}
+          >
+            <Icon name="check" size={16} />
+            Select
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="panel-menu-item"
+            onClick={() => {
+              setMoreAt(null);
+              openPrune();
+            }}
+          >
+            <Icon name="trash" size={16} />
+            Delete old chats
+          </button>
+        </PanelMenu>
+      ) : null}
+
+      {showLegend ? <MoodLegend /> : null}
+
+      {undos.length ? (
+        <div ref={undoBar} className="chats-undo" role="group" aria-label="Deleted">
+          <p className="chats-undo-text">{undoText(undos)}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void bringBack()} aria-disabled={pending || undefined}>
+            Undo
+          </button>
+          <span
+            key={undos.at(-1)!.at}
+            className="chats-undo-clock"
+            aria-hidden="true"
+            style={{ animationDuration: `${Math.max(0, batchEnds(undos.at(-1)!) - Date.now())}ms` }}
+          />
         </div>
       ) : null}
 
@@ -395,6 +483,9 @@ export function ChatsPanel({
                   ? `${chatsWord(pruneCount)} will go${pruneHasOpen ? ", this one too" : ""}.`
                   : `No chats that quiet for ${pruneLabel}.`}
             </p>
+            <button type="button" className="btn btn-quiet" onClick={() => setPruneOpen(false)}>
+              Cancel
+            </button>
             <ConfirmButton
               label={`Delete ${pruneCount || ""}`.trim()}
               confirmLabel={`Delete ${chatsWord(pruneCount)}?`}
@@ -433,8 +524,6 @@ export function ChatsPanel({
         {chats.map((chat) => {
           const active = chat.id === activeId;
           const locked = chat.id === busyId;
-          const when = lastActiveLabel(chat.last_active_at);
-          const meta = chat.message_count === 0 ? `${when ? `${when}, ` : ""}nothing said yet` : when;
           if (selecting) {
             const checked = selected.has(chat.id);
             return (
@@ -447,13 +536,7 @@ export function ChatsPanel({
                     disabled={locked}
                     onChange={(event) => toggle(chat.id, event.target.checked)}
                   />
-                  <span className="thread-text">
-                    <span className="thread-title">{chat.title}</span>
-                    <span className="thread-when">
-                      {chat.roundtable ? <span className="thread-table">Roundtable · </span> : null}
-                      {locked ? "Answering now" : meta}
-                    </span>
-                  </span>
+                  {rowBody(chat, locked, false)}
                 </label>
               </li>
             );
@@ -483,42 +566,50 @@ export function ChatsPanel({
             );
           }
           const goes = going.has(chat.id);
+          const name = chatName(chat, nameOf);
           return (
-            <li key={chat.id} className={`thread-row${goes ? " going" : ""}`}>
+            <li
+              key={chat.id}
+              className={`thread-row${goes ? " going" : ""}${active ? " active" : ""}${rowMenu?.id === chat.id ? " menu-open" : ""}`}
+              onContextMenu={(event) => onRowContext(event, chat)}
+            >
               <button
                 ref={register(chat.id)}
                 type="button"
+                data-chat={chat.id}
                 className={`thread-item${active ? " active" : ""}`}
                 aria-current={active || undefined}
-                onClick={() => onOpen(chat.id)}
+                aria-keyshortcuts="Shift+F10"
+                onClick={() => {
+                  if (hold.takeHeld()) return;
+                  onOpen(chat.id);
+                }}
+                onPointerDown={hold.onPointerDown}
+                onPointerMove={hold.onPointerMove}
+                onPointerUp={hold.onPointerUp}
+                onPointerCancel={hold.onPointerCancel}
                 disabled={busy && !active}
               >
-                <span className="thread-title">{chat.title}</span>
-                <span className="thread-when">
-                  {marked?.has(chat.id) ? <span className="thread-mark">Reminder went off · </span> : null}
-                  {chat.roundtable ? <span className="thread-table">Roundtable · </span> : null}
-                  {meta}
-                  {goes ? <span className="thread-going">, will be deleted</span> : null}
-                </span>
+                {rowBody(chat, locked, goes)}
               </button>
               <span className="thread-actions">
                 <button
                   type="button"
-                  className="btn btn-quiet btn-icon thread-icon"
-                  aria-label={`Rename “${chat.title}”`}
+                  className="thread-icon"
+                  aria-label={`Rename “${name}”`}
                   title="Rename"
                   onClick={() => startRename(chat)}
                 >
-                  <PencilGlyph />
+                  <Icon name="pencil" size={14} />
                 </button>
                 <ConfirmButton
-                  baseClass="btn btn-quiet btn-icon thread-icon"
+                  baseClass="thread-icon"
                   className="thread-delete"
-                  label={<BinGlyph />}
-                  ariaLabel={locked ? `Delete “${chat.title}” (still answering)` : `Delete “${chat.title}”`}
+                  label={<Icon name="trash" size={14} />}
+                  ariaLabel={locked ? `Delete “${name}” (still answering)` : `Delete “${name}”`}
                   confirmLabel="Delete?"
-                  hint={`Press again to delete “${chat.title}”. ${MEMORIES_STAY}`}
-                  confirmAriaLabel={`Delete “${chat.title}”?`}
+                  hint={`Press again to delete “${name}”. ${MEMORIES_STAY}`}
+                  confirmAriaLabel={`Delete “${name}”?`}
                   disabled={locked}
                   busy={pending}
                   onConfirm={() => void remove({ ids: [chat.id] }, [chat.id])}
@@ -528,6 +619,55 @@ export function ChatsPanel({
           );
         })}
       </ul>
+
+      {rowMenu && menuChat ? (
+        <PanelMenu at={rowMenu.at} label={chatName(menuChat, nameOf)} onClose={() => setRowMenu(null)}>
+          <button
+            type="button"
+            role="menuitem"
+            className="panel-menu-item"
+            disabled={busy && menuChat.id !== activeId}
+            onClick={() => {
+              setRowMenu(null);
+              onOpen(menuChat.id);
+            }}
+          >
+            <Icon name="chats" size={16} />
+            Open
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="panel-menu-item"
+            onClick={() => {
+              setRowMenu(null);
+              startRename(menuChat);
+            }}
+          >
+            <Icon name="pencil" size={16} />
+            Rename
+          </button>
+          <span className="panel-menu-rule" role="separator" />
+          <ConfirmButton
+            role="menuitem"
+            baseClass="panel-menu-item panel-menu-danger"
+            label={
+              <>
+                <Icon name="trash" size={16} />
+                Delete
+              </>
+            }
+            confirmLabel="Press again to delete"
+            hint={`Press again to delete “${chatName(menuChat, nameOf)}”. ${MEMORIES_STAY}`}
+            disabled={menuChat.id === busyId}
+            busy={pending}
+            onConfirm={() => {
+              setRowMenu(null);
+              void remove({ ids: [menuChat.id] }, [menuChat.id]);
+            }}
+          />
+        </PanelMenu>
+      ) : null}
 
       {selecting ? (
         <div className="chats-selectbar">
@@ -550,21 +690,6 @@ export function ChatsPanel({
             disabled={!selected.size}
             busy={pending}
             onConfirm={() => void remove({ ids: [...selected] }, [...selected])}
-          />
-        </div>
-      ) : null}
-
-      {undos.length ? (
-        <div ref={undoBar} className="chats-undo" role="group" aria-label="Deleted">
-          <p className="chats-undo-text">{undoText(undos)}</p>
-          <button type="button" className="btn btn-primary" onClick={() => void bringBack()} aria-disabled={pending || undefined}>
-            Undo
-          </button>
-          <span
-            key={undos.at(-1)!.at}
-            className="chats-undo-clock"
-            aria-hidden="true"
-            style={{ animationDuration: `${Math.max(0, batchEnds(undos.at(-1)!) - Date.now())}ms` }}
           />
         </div>
       ) : null}

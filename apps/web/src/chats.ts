@@ -11,6 +11,14 @@ export type ChatSummary = {
   /** The newest message, or when the chat was made if it has none. */
   last_active_at?: string;
   message_count?: number;
+  /** 1 once the owner named the chat. */
+  title_set?: number;
+  /** The newest message, shortened, and who said it (hub, for the list). */
+  preview?: string | null;
+  preview_role?: "user" | "assistant" | null;
+  preview_agent_id?: string | null;
+  /** Her moods through the chat's last replies, oldest first (null where a reply had none). */
+  moods?: (string | null)[] | null;
 };
 
 const DAY_MS = 86_400_000;
@@ -51,6 +59,41 @@ export function lastActiveLabel(iso: string | undefined, now = Date.now()): stri
     month: "short",
     ...(sameYear ? {} : { year: "numeric" }),
   }).format(at);
+}
+
+/**
+ * The time at the right of a row, as the iPhone's Chats shows it (apps/ios chatTimeline.ts
+ * `chatTime`): "21:40" today, "Yesterday", the weekday this week, then "6 Dec".
+ */
+export function chatTime(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  if (days <= 0) return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  if (days === 1) return "Yesterday";
+  if (days < 7) return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.getDay()]!;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${date.getDate()} ${months[date.getMonth()]}`;
+}
+
+/**
+ * A row's name: the chat's own name once you've given it one, else who it's with ("Capella",
+ * "Roundtable"), as the iPhone's list shows it.
+ */
+export function chatName(chat: ChatSummary, nameOf: (agentId: string | null | undefined) => string): string {
+  if (chat.title_set && chat.title.trim()) return chat.title;
+  return chat.roundtable ? "Roundtable" : nameOf(chat.active_agent_id);
+}
+
+/** A row's second line: the newest message ("You: …", "Yuri: …" at a table), or that nothing's been said. */
+export function chatPreview(chat: ChatSummary, nameOf: (agentId: string | null | undefined) => string): string {
+  const preview = chat.preview?.replace(/\s+/g, " ").trim();
+  if (!preview) return chat.message_count ? chat.title : "Nothing said yet";
+  if (chat.preview_role === "user") return `You: ${preview}`;
+  if (chat.roundtable && chat.preview_agent_id) return `${nameOf(chat.preview_agent_id)}: ${preview}`;
+  return preview;
 }
 
 /** The ids the hub would delete for "older than `days`": nothing said since then. Matches the hub's rule. */

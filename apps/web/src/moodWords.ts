@@ -94,3 +94,41 @@ export function moodTurns(lines: { id: string; role: string; agent_id?: string |
   }
   return turns;
 }
+
+/** A mood's colour family for the Chats strip; no mood (older replies) and calm moods are calm. */
+export type MoodFamily = "happy" | "flustered" | "hurt" | "whisper" | "calm";
+
+export function moodFamily(mood: string | null | undefined): MoodFamily {
+  return FAMILY[mood ?? ""] ?? "calm";
+}
+
+/** What the strip's colours mean, in the iPhone's order (apps/ios/src/companions.ts `LEGEND`). */
+export const MOOD_LEGEND: { family: MoodFamily; label: string }[] = [
+  { family: "happy", label: "Happy" },
+  { family: "flustered", label: "Flustered" },
+  { family: "hurt", label: "Hurt" },
+  { family: "whisper", label: "Whispering" },
+  { family: "calm", label: "Calm" },
+];
+
+export type MoodRun = { family: MoodFamily; weight: number };
+
+/** A chat's moods as runs for the strip: replies in a row in one family merge ("calm, calm, happy" is 2 and 1). */
+export function moodRuns(moods: readonly (string | null)[]): MoodRun[] {
+  const runs: MoodRun[] = [];
+  for (const mood of moods) {
+    const family = moodFamily(mood);
+    const last = runs.at(-1);
+    if (last && last.family === family) last.weight += 1;
+    else runs.push({ family, weight: 1 });
+  }
+  return runs;
+}
+
+/** "Calm, then happy, then flustered", for screen readers. */
+export function moodRunsLabel(runs: readonly { family: MoodFamily }[]): string {
+  const words = runs.map((run) => (MOOD_LEGEND.find((entry) => entry.family === run.family)?.label ?? "Calm").toLowerCase());
+  if (!words.length) return "";
+  const [first, ...rest] = words;
+  return [first!.charAt(0).toUpperCase() + first!.slice(1), ...rest].join(", then ");
+}

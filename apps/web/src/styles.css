@@ -96,7 +96,8 @@
 @media (prefers-color-scheme: dark) {
   .menu,
   .script-panel,
-  .settings-sheet {
+  .settings-sheet,
+  .panel-menu {
     --paper: #1b1825;
     --paper-2: #282435;
     --surface: #23202e;
@@ -1855,32 +1856,6 @@ html[data-native="macos"] .topbar {
   gap: 10px;
 }
 
-.new-chat {
-  min-height: 42px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--teal);
-  color: white;
-  font-weight: 650;
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.15), 0 1px 2px rgb(0 0 0 / 0.15);
-  transition: background-color 150ms ease;
-}
-
-.new-chat:hover {
-  background: var(--teal-deep);
-}
-
-.new-chat:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.new-chat:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
 .setting {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -2176,43 +2151,6 @@ html[data-native="macos"] .topbar {
 }
 
 /* ---------- Roundtable ("Invite everyone") ---------- */
-
-/* New chat and Invite everyone side by side at the top of Past chats. */
-.chats-start {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
-  gap: 8px;
-}
-
-.invite-everyone {
-  min-height: 42px;
-  border: 1px solid color-mix(in srgb, var(--teal) 45%, transparent);
-  border-radius: 12px;
-  background: transparent;
-  color: var(--teal-text);
-  font-weight: 650;
-  cursor: pointer;
-  transition: background-color 150ms ease;
-}
-
-.invite-everyone:hover {
-  background: color-mix(in srgb, var(--teal) 10%, transparent);
-}
-
-.invite-everyone:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.invite-everyone:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.thread-table {
-  color: var(--teal-text);
-  font-weight: 650;
-}
 
 .leave-table {
   white-space: nowrap;

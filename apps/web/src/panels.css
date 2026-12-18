@@ -675,76 +675,62 @@
   }
 }
 
+/* ---------- Past chats: the iPhone's Chats list ---------- */
+
 .thread-list {
   list-style: none;
-  margin: 0;
+  margin: 0 -6px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   overflow: auto;
   flex: 1;
 }
 
-.thread-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  border-radius: 12px;
-  padding: 0.7rem 0.75rem;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.thread-item:hover,
-.thread-item:focus-visible {
-  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
-  outline: none;
-}
-
-.thread-item.active {
-  background: color-mix(in srgb, var(--teal) 14%, var(--surface));
-  color: var(--teal-text);
-  font-weight: 600;
-}
-
+/* A row: her face, the name and time, two lines of the newest message, her mood strip. */
 .thread-row {
+  position: relative;
+  border-radius: 20px;
+  --row-bg: transparent;
+}
+
+.thread-item {
+  width: 100%;
   display: flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: 12px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--row-bg);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color 150ms ease;
 }
 
-.thread-row > .thread-item {
-  flex: 1;
-  min-width: 0;
+.thread-row:hover,
+.thread-row.menu-open {
+  --row-bg: var(--seg-track);
 }
 
-.thread-text {
-  display: block;
-  min-width: 0;
-  flex: 1;
+/* The open chat: a card, as a cell on the iPhone. */
+.thread-row.active {
+  --row-bg: var(--seg-thumb);
 }
 
-.thread-title,
-.thread-when {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.thread-row.active .thread-item {
+  box-shadow: 0 1px 2px rgb(27 24 48 / 0.06), 0 0 0 0.5px rgb(27 24 48 / 0.06);
 }
 
-.thread-when {
-  margin-top: 1px;
-  color: var(--muted);
-  font-size: 0.74rem;
-  font-weight: 500;
-}
-
-.thread-item.active .thread-when {
-  color: color-mix(in srgb, var(--teal-deep) 75%, var(--muted));
+.thread-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .thread-item:disabled {
@@ -752,46 +738,203 @@
   opacity: 0.6;
 }
 
-/* Rows "Delete old chats" would take: faded, and they say so. */
-.thread-row.going .thread-title {
-  opacity: 0.55;
+.thread-face,
+.thread-duo {
+  flex: none;
+  margin-top: 1px;
 }
 
-.thread-going {
-  color: var(--danger);
+/* A roundtable: the one who spoke last, with a second face over her shoulder. */
+.thread-duo {
+  position: relative;
+  display: block;
+}
+
+.thread-duo .face {
+  position: absolute;
+}
+
+.thread-duo .face:first-child {
+  left: 0;
+  top: 0;
+}
+
+.thread-duo .face:last-child {
+  right: -2px;
+  bottom: -2px;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+
+.thread-row.active .thread-duo .face:last-child {
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.thread-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.thread-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.thread-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.thread-when {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A reminder went off in this chat while another was open. */
+.thread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal-text);
+}
+
+.thread-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .thread-mark {
   color: var(--teal-text);
-  font-weight: 700;
+  font-weight: 600;
 }
 
+/* Rows "Delete old chats" would take: faded, and they say so. */
+.thread-row.going .thread-item {
+  opacity: 0.6;
+}
+
+.thread-going {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Rename and Delete: shown over the time while the pointer is on the row or the keyboard is in it. */
 .thread-actions {
+  position: absolute;
+  top: 7px;
+  right: 8px;
   display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 2px;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.thread-row:hover .thread-actions,
+.thread-row:has(:focus-visible) .thread-actions,
+.thread-actions:has(.armed) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.thread-row:has(.thread-actions):hover .thread-when,
+.thread-row:has(.thread-actions):has(:focus-visible) .thread-when,
+.thread-row:has(.thread-actions .armed) .thread-when {
+  visibility: hidden;
+}
+
+/* A finger has no hover: a long press opens the row's menu instead. */
+@media (hover: none) {
+  .thread-row:hover .thread-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .thread-row:hover .thread-when {
+    visibility: visible;
+  }
+
+  .thread-row:hover:not(.active, .menu-open) {
+    --row-bg: transparent;
+  }
 }
 
 .thread-icon {
-  font-weight: 700;
+  min-width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.08);
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
-.thread-icon.thread-delete:hover:not(:disabled) {
+.thread-icon:hover {
+  color: var(--ink);
+}
+
+.thread-icon.thread-delete:hover:not(:disabled),
+.thread-icon.armed {
   color: var(--danger);
+}
+
+.thread-icon.armed {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+}
+
+/* The bin is round until pressed; armed, it widens to say "Delete?". */
+.thread-icon .confirm-labels > .confirm-off {
+  display: none;
+}
+
+.thread-icon:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.thread-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* Select mode: the whole row is the checkbox's label. */
 .thread-pick {
-  display: flex;
   align-items: center;
-  gap: 10px;
 }
 
 .thread-pick input {
   flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   margin: 0;
   accent-color: var(--danger);
 }
@@ -801,25 +944,26 @@
   outline-offset: -2px;
 }
 
-.thread-row.picked .thread-pick {
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+.thread-row.picked {
+  --row-bg: color-mix(in srgb, var(--danger) 8%, transparent);
 }
 
 .thread-rename {
-  flex: 1;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 0;
+  padding: 8px;
+  border-radius: 20px;
+  background: var(--seg-thumb);
 }
 
 .thread-rename input {
   flex: 1;
   min-width: 0;
   min-height: 40px;
-  padding: 0 0.7rem;
+  padding: 0 0.8rem;
   border: 1px solid var(--teal);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -831,18 +975,232 @@
   outline-offset: 1px;
 }
 
-.chats-tools {
+/* The mood strip: her moods through the chat as thin runs, at most 70% of the row. */
+.mood-strip {
+  display: flex;
+  gap: 2px;
+  height: 3px;
+  max-width: 70%;
+  margin-top: 7px;
+}
+
+.mood-run {
+  display: block;
+  min-width: 4px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--mood-calm);
+}
+
+.mood-run[data-family="happy"] {
+  background: var(--mood-happy);
+}
+
+.mood-run[data-family="flustered"] {
+  background: var(--mood-flustered);
+}
+
+.mood-run[data-family="hurt"] {
+  background: var(--mood-hurt);
+}
+
+.mood-run[data-family="whisper"] {
+  background: var(--mood-whisper);
+}
+
+/* The iPhone's familyColor (apps/ios companions.ts), for each scheme. */
+.chats-panel,
+.panel-menu {
+  --mood-happy: #b9860f;
+  --mood-flustered: #c4567a;
+  --mood-hurt: #6b7486;
+  --mood-whisper: #7463c9;
+  --mood-calm: rgb(28 26 36 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  .chats-panel,
+  .panel-menu {
+    --mood-happy: #e3b75a;
+    --mood-flustered: #e58fa8;
+    --mood-hurt: #8a93a6;
+    --mood-whisper: #a193e8;
+    --mood-calm: rgb(236 233 244 / 0.18);
+  }
+}
+
+.mood-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 9px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.mood-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mood-legend .mood-run {
+  width: 10px;
+  min-width: 10px;
+}
+
+/* The head row: "…" (Select, Delete old chats) at the left, Invite everyone and New chat at the right. */
+.chats-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.chats-bar-end {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.chats-round,
+.chats-pill {
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: var(--seg-track);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.chats-round {
+  width: 36px;
+  padding: 0;
+}
+
+.chats-pill {
+  padding: 0 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.chats-round:hover:not(:disabled),
+.chats-round[aria-expanded="true"],
+.chats-pill:hover {
+  background: var(--seg-thumb);
+}
+
+.chats-new {
+  color: var(--teal-text);
+}
+
+.chats-round:focus-visible,
+.chats-pill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.chats-round:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A menu from the "…" button or a row (right-click, long press), in the panel's own colours. */
+.panel-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 200px;
+  display: grid;
+  padding: 5px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: 0 0 0 0.5px var(--line), 0 12px 32px rgb(0 0 0 / 0.22);
+  color: var(--ink);
+  animation: panel-menu-in 140ms var(--ease-out, ease-out);
+}
+
+@keyframes panel-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.panel-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.panel-menu-item .icon {
+  color: var(--muted);
+}
+
+.panel-menu-item:hover:not(:disabled),
+.panel-menu-item:focus-visible {
+  background: var(--paper-2);
+  outline: none;
+}
+
+.panel-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.panel-menu-danger,
+.panel-menu-danger .icon {
+  color: var(--danger);
+}
+
+.panel-menu-danger.armed {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  font-weight: 650;
+}
+
+.panel-menu-danger .confirm-labels {
+  justify-items: start;
+}
+
+.panel-menu-danger .confirm-labels > span {
+  gap: 10px;
+}
+
+.panel-menu-rule {
+  height: 1px;
+  margin: 4px 10px;
+  background: var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-menu {
+    animation: none;
+  }
 }
 
 .chats-prune {
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--seg-track);
   font-size: 0.84rem;
 }
 
@@ -872,8 +1230,12 @@
 .chats-prune-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+
+.chats-prune-row .chats-prune-count {
+  flex: 1;
+  min-width: 0;
 }
 
 .chats-prune-count,
@@ -903,15 +1265,16 @@
   line-height: 1.35;
 }
 
+/* A delete you can still take back: a card at the top of the list, as on the iPhone. */
 .chats-undo {
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 6px 6px 12px;
-  border-radius: 12px;
-  background: var(--toast);
-  color: white;
+  padding: 8px 8px 8px 16px;
+  border-radius: 20px;
+  background: var(--seg-thumb);
+  box-shadow: 0 0 0 0.5px var(--line);
   overflow: hidden;
 }
 
@@ -919,24 +1282,11 @@
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 0.84rem;
+  font-size: 0.86rem;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* On the dark toast, Undo is an outline in white. */
-.chats-undo .btn-primary {
-  --btn-bg: transparent;
-  --btn-bg-hover: color-mix(in srgb, white 14%, transparent);
-  --btn-line: color-mix(in srgb, white 45%, transparent);
-  --btn-line-hover: white;
-  --btn-sheen: 0 0 #0000;
-  --btn-shadow: 0 0 #0000;
-}
-
-.chats-undo .btn:focus-visible {
-  outline-color: white;
 }
 
 /* How long Undo has left: a line that runs out along the bottom. */
@@ -946,7 +1296,7 @@
   bottom: 0;
   height: 2px;
   width: 100%;
-  background: color-mix(in srgb, white 55%, transparent);
+  background: color-mix(in srgb, var(--teal-text) 60%, transparent);
   transform-origin: left;
   animation: chats-undo-clock linear forwards;
 }
@@ -960,6 +1310,25 @@
 @media (prefers-reduced-motion: reduce) {
   .chats-undo-clock {
     display: none;
+  }
+}
+
+/* Touch: 44 px targets. */
+@media (pointer: coarse), (max-width: 560px) {
+  .chats-round,
+  .chats-pill,
+  .panel-menu-item {
+    min-height: 44px;
+    height: 44px;
+  }
+
+  .chats-round {
+    width: 44px;
+  }
+
+  .thread-icon {
+    min-width: 36px;
+    height: 36px;
   }
 }
 
