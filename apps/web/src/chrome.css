@@ -7,8 +7,8 @@
  *   Chats and Library, floating beside her         z 3
  *   her reply pill and the message box (the dock)  z 2 (the pill is in the stage, under the panels)
  *   her (the canvas runs under the top bar and the dock), the sky
- * Opening Chats or Library never moves anything on the stage: she, her reply, the message box and
- * the name chip stay where they are, and the panels sit above them.
+ * Opening Chats or Library never moves her, her reply or the message box: the panels sit above
+ * them. Only her name chip steps aside for the Library.
  */
 
 .house {
@@ -180,7 +180,9 @@
   position: absolute;
   z-index: 4;
   top: var(--bar-h);
-  left: calc(16px + var(--safe-left));
+  /* Her name chip steps aside for the Library, so the panel never covers it. */
+  left: calc(16px + var(--safe-left) + var(--free-l));
+  transition: left 300ms var(--ease-out);
 }
 
 .name-chip-wrap {
