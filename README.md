@@ -65,6 +65,30 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
   <br><sub>From the menu bar you can talk, or add a reminder or note, without opening the window.</sub>
 </p>
 
+## On your iPhone
+
+The iPhone app (`apps/ios`) pairs with your Mac by scanning a code. Your chats, memories and connectors stay on the Mac. The phone records what you say, plays her voice and shows the stage. You can also set the Action button to start talking to her. While she listens and answers, the Dynamic Island shows what you said and her reply.
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/images/ios-stage.jpg" alt="The iPhone Stage: Nefarith with her last reply in a card above the tab bar and a microphone button"><br><sub>Stage: tap the mic and talk.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/ios-chats.jpg" alt="The Chats list: one row per companion with her face, last line, time and a strip of her moods"><br><sub>Chats, with a strip of each one's moods.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/ios-chat.jpg" alt="A chat with Sonora about naming a black cat, her mood above each reply and her face and name at the top"><br><sub>A chat in her colours, with her mood above each reply.</sub></td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/images/ios-library.jpg" alt="The Library: reminders, what they remember, notes, and replies per day"><br><sub>Library: reminders, memories, notes and logs.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/ios-connectors.jpg" alt="Connectors: a switch for all connectors, then Files, System Analyzer, AniList, MyAnimeList and GitHub, each off"><br><sub>Connectors stay off until you turn each one on.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/ios-settings.jpg" alt="Settings: the paired Mac, microphone, reading typed replies out loud and talking over her"><br><sub>Settings for your Mac, the mic and talking over her.</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/ios-island-working.jpg" alt="The expanded Dynamic Island: Nefarith, Working, the question Am I free Friday night, and the step Checking your calendar"><br><sub>When she uses a connector, the island shows the step.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/ios-island-replying.jpg" alt="The expanded Dynamic Island: Nefarith, Replying, with the start of her answer"><br><sub>Then her reply, as she says it.</sub></td>
+  </tr>
+</table>
+
 ## Stack
 
 | Piece | Role |
