@@ -23,25 +23,25 @@ Day to day you call them Nef, Yuri, Ellie, Amy and Sunny. Those are only the def
 One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nefarith hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
 
 <p align="center">
-  <img src="docs/images/stage-nef.jpg" alt="Nefarith on stage, a dark-haired girl with grey wings, telling you to eat something proper, shower and rewatch something comfortable after a long day">
+  <img src="docs/images/stage-nef.jpg" alt="Nefarith on stage, a dark-haired girl with grey wings, telling you to skip the to-do list, eat something, take a shower and lie down with something dumb on">
   <br><sub>Nefarith, at the end of a long day.</sub>
 </p>
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/stage-yuri.jpg" alt="Yuri on stage asking how many months of living costs you have saved before you quit to freelance"><br><sub>Yuri, told you're thinking of quitting to freelance.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/stage-ellie.jpg" alt="Capella on stage sorting a tax form, an exam and a messy flat into an order"><br><sub>Capella, handed a tax form, an exam and a messy flat.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-yuri.jpg" alt="Yuri on stage calling quitting to freelance a big leap and asking what is pushing you toward it"><br><sub>Yuri, told you're thinking of quitting to freelance.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-ellie.jpg" alt="Capella on stage telling you to start with the tax form, since it is due first"><br><sub>Capella, handed a tax form, an exam and a messy flat.</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/stage-amy.jpg" alt="Amethyst on stage asking for the exact symptom of a bug that only happens on Fridays"><br><sub>Amethyst, on a bug that only shows up on Fridays.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/stage-sunny.jpg" alt="Sonora on stage suggesting Midnight Biscuit, Inkpot and Sir Soot the Unbothered as names for a black cat"><br><sub>Sonora, asked to name a black cat.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-amy.jpg" alt="Amethyst on stage guessing at a weekly job, a date check or a timezone rule, and asking what the Friday bug actually does"><br><sub>Amethyst, on a bug that only shows up on Fridays.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-sunny.jpg" alt="Sonora on stage, laughing, suggesting Sir Wobbles, Mrs. Meatball and Captain Sneezington as names for a black cat"><br><sub>Sonora, asked to name a black cat with a very serious face.</sub></td>
   </tr>
 </table>
 
 ## What it does
 
 - Replies are spoken as they're written. Press ⌥Space in any app and keep talking until you go quiet, or turn on "Hey Nef" and call one of them the way you'd call Siri.
-- "Remember that I hate early meetings" is saved for all five. When one of them wants to remember something on her own, it waits for your OK, and you can edit or forget anything in the Memory tab.
+- "Remember that I hate early meetings" is saved for all five. When one of them wants to remember something on her own, it waits for your OK, and you can edit or forget anything under Library › Memory.
 - Reminders are said out loud by whoever set them, in her own words, with Done and Snooze under the line. With the window closed you hear her through a small pill at the top of the screen.
 - "Open Discord, Spotify and Octave and let me see them all" opens the three and tiles them. They can also minimise, maximise, snap windows to halves and quit apps; if something didn't work they say so. One switch in Settings turns all of that off.
 - On the Mac they can turn the volume up or down, dim the screen, light the keyboard, pause or skip a song in Music or Spotify and say what's playing. Music pauses while they talk and comes back after. A second switch turns that off too.
@@ -52,13 +52,18 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/stage-japanese.jpg" alt="Nefarith replying in Japanese, with the English underneath in smaller text"><br><sub>In JP mode they answer in Japanese, with the English underneath.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/memory-tab.jpg" alt="The Memory tab: two saved memories with Edit and Forget, and a card showing Capella's friendship level as Guarded"><br><sub>Everything they remember, and how far Capella trusts you so far.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/library.jpg" alt="The Library open beside the stage on its Memory tab: saved memories such as Prefers tea after nine in the evening, each with Edit and Forget"><br><sub>The Library: what they remember, notes, reminders and logs.</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/settings-voice.jpg" alt="Voice settings: the Expressive and Light voice sets, and each local model installed and checked"><br><sub>Voice models download and check themselves from Settings.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/settings-shortcuts.jpg" alt="Shortcuts settings: ⌥Space to talk, wake phrases, and ⌥1 to ⌥5 to call each companion"><br><sub>⌥Space talks to whoever's on stage. ⌥1–⌥5 calls one in.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/settings-connectors.jpg" alt="Connectors settings: Files, System Analyzer, AniList, MyAnimeList, GitHub, Grafana, Prometheus and Weather, each marked On or Off, and a place to add an MCP server"><br><sub>Connectors stay off until you turn each one on. You can add your own MCP servers.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/settings-shortcuts.jpg" alt="Shortcuts settings: ⌥Space to talk to whoever is on stage, a shortcut to call each companion in, wake phrases, and the short name you use for each"><br><sub>⌥Space talks to whoever's on stage. Give each one her own key to call her in.</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/images/chats-panel.jpg" alt="The Chats panel on Past chats: one row each for Sonora, Amethyst, Capella, Yuri and Nefarith, with her face, last line, time and a strip of her moods">
+  <br><sub>Past chats, with each one's face, last line and a strip of her moods.</sub>
+</p>
 
 <p align="center">
   <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nefarith in the centre with the others beside her, Talk to Nefarith (⌥Space), and a box to add a reminder or note" width="360">
@@ -206,12 +211,12 @@ The voice server's own API, for checks: `GET /health` shows which models are rea
 
 ## Usage
 
-1. Open the Mac app (or the page) and talk to Nefarith, or tap a companion on the cast strip. Each one greets you in her own way.
+1. Open the Mac app (or the page) and talk to Nefarith, or tap her name at the top left and pick another. Each one greets you in her own way.
 2. Ask for a job ("rename my screenshots by date"). Nefarith hands it to whoever fits, and that companion walks on and answers.
-3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Capella's friendship level.
+3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries under **Library › Memory**, which also shows Capella's friendship level.
 4. Drop markdown files into `notes/`. The companions search them when your message matches.
-5. Replies are spoken as they arrive; the Script view replays any line in the speaker's voice.
-6. **EN | JP** switches reply language and voices. **Logs** shows timing, tokens, and cost.
+5. Replies are spoken as they arrive; **Chats** shows this chat line by line, and your past chats.
+6. **English** and **日本語**, under her name, switch reply language and voices. **Library › Logs** shows timing, tokens, and cost.
 7. To talk instead of typing (once the voice server's speech recognition is ready), tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type; tap it again, press Escape or leave the tab to stop. Or hold Space while the message box is empty to say one thing. Speech is heard as English or Japanese, and calling a companion by her full or short name ("Hey Amy", "Capella, look", 「ユリ、ちょっと見て」) brings her on stage. What you say is saved as your message, marked with a small mic; the audio isn't kept.
 
 ## Checks
