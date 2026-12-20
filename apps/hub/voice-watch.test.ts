@@ -53,6 +53,26 @@ describe("voice status for the stage", () => {
     await cloud.tick();
     assert.equal(calls.length, before);
   });
+
+  it("switched to a cloud voice, takes back a down it had said, once, and forgets", async () => {
+    let local = true;
+    let up = true;
+    const seen: VoiceState[] = [];
+    const { fn } = fakeFetch(() => {
+      if (!up) throw new Error("ECONNREFUSED");
+      return new Response("{}", { status: 200 });
+    });
+    const status = createVoiceStatus({ baseUrl: () => "http://x", local: () => local, onChange: (s) => seen.push(s), fetch: fn, downAfter: 1 });
+    await status.tick();
+    up = false;
+    await status.tick();
+    assert.deepEqual(seen.map((s) => s.state), ["down"]);
+    local = false;
+    await status.tick();
+    await status.tick();
+    assert.deepEqual(seen.map((s) => s.state), ["down", "up"]);
+    assert.equal(status.view(), null);
+  });
 });
 
 describe("voice check routes", () => {
@@ -69,6 +89,26 @@ describe("voice check routes", () => {
     assert.equal(unknown.statusCode, 404);
     const bad = await app.inject({ method: "POST", url: "/api/voice/check", payload: { agent: "yuri", lang: "fr" } });
     assert.equal(bad.statusCode, 400);
+    await app.close();
+  });
+
+  it("runs one check or recalibration at a time", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { fn } = fakeFetch(async () => {
+      await held;
+      return Response.json({ off: 0, of: 4, lines: [] });
+    });
+    const app = Fastify();
+    registerVoiceWatchRoutes(app, { baseUrl: () => "http://x", designs, fetch: fn });
+    const first = app.inject({ method: "POST", url: "/api/voice/check", payload: { agent: "yuri", lang: "en" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await app.inject({ method: "POST", url: "/api/voice/recalibrate", payload: { agent: "yuri", lang: "en" } });
+    assert.equal(second.statusCode, 409);
+    release();
+    assert.equal((await first).statusCode, 200);
+    const third = await app.inject({ method: "POST", url: "/api/voice/check", payload: { agent: "yuri", lang: "en" } });
+    assert.equal(third.statusCode, 200);
     await app.close();
   });
 

@@ -68,6 +68,8 @@ const LOCAL_ONLY_ROUTES = new Set([
   "PUT /api/connectors/:id/accounts/:account/secrets",
   "DELETE /api/connectors/:id/accounts/:account",
   "POST /api/speech-cache/clear",
+  "POST /api/voice/check",
+  "POST /api/voice/recalibrate",
 ]);
 
 export function isOpenRoute(method: string, route: string | undefined): boolean {

@@ -21,6 +21,6 @@ export const VOICE_BACK_MS = 6000;
 
 /** What she says on stage for a change: null when there's nothing to say (her voice was up all along). */
 export function voiceStatusLine(next: VoiceStatus, sawDown: boolean): string | null {
-  if (next === "down") return "My voice dropped out for a moment. I'll answer in writing until it's back.";
+  if (next === "down") return "My voice dropped out. I'll answer in writing until it's back.";
   return sawDown ? "There, my voice is back." : null;
 }

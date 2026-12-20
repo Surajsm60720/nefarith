@@ -281,8 +281,10 @@ export default function App() {
    */
   const [visiting, setVisiting] = useState<ReminderEvent | null>(null);
   /** Her voice went quiet on its own, or just came back: said in the dialogue box (voiceStatus.ts). */
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  /** Her voice dropping out or coming back, said in her box until her next line (`at`: the line on stage when it came). */
+  const [voiceNote, setVoiceNote] = useState<{ text: string; at: string | undefined } | null>(null);
   const voiceDownSeen = useRef(false);
+  const stageReplyId = useRef<string | undefined>(undefined);
   const voiceNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Chats where a reminder went off while another chat was open: marked in the list until opened. */
   const [markedChats, setMarkedChats] = useState<ReadonlySet<string>>(() => new Set());
@@ -1106,6 +1108,8 @@ export default function App() {
     }
     setStreaming(true);
     setReplied(false);
+    // Her reply takes the box: a voice note never stands in for it afterwards.
+    setVoiceNote(null);
     // A new round at the table starts clean.
     setRound(null);
     // Typing here makes this the speaker (the hub records it with the message).
@@ -1203,6 +1207,7 @@ export default function App() {
           spoke = true;
           setStreaming(true);
           setReplied(false);
+          setVoiceNote(null);
           showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
         },
       });
@@ -1922,7 +1927,7 @@ export default function App() {
         voiceNoteTimer.current = null;
         const line = voiceStatusLine(state, voiceDownSeen.current);
         voiceDownSeen.current = state === "down";
-        setVoiceNote(line);
+        setVoiceNote(line ? { text: line, at: stageReplyId.current } : null);
         if (line && state === "up") voiceNoteTimer.current = setTimeout(() => setVoiceNote(null), VOICE_BACK_MS);
       },
       onCameraMode: (data) => {
@@ -2343,10 +2348,13 @@ export default function App() {
       (line.role === "assistant" && line.id !== "live" && (!stageAgent || line.agent_id === stageAgent.id)),
   );
   const stageLine = stageReply?.role === "assistant" ? stageReply : undefined;
+  useEffect(() => {
+    stageReplyId.current = stageReply?.id;
+  }, [stageReply?.id]);
   function dialogueText(): string {
     if (caption) return caption;
-    // Her voice going quiet or coming back, while nothing newer is being said.
-    if (voiceNote && !liveLine && !streaming) return voiceNote;
+    // Her voice going quiet or coming back, until anything newer is said (a newer line wins).
+    if (voiceNote && voiceNote.at === stageReply?.id && !liveLine && !streaming) return voiceNote.text;
     if (visiting && visitingShown) {
       // Not the companion on stage: her name with it, so it isn't read as theirs.
       return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${displayNameFor(manifest, visiting.agentId)}: ${visiting.line}`;

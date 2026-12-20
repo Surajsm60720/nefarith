@@ -12,6 +12,7 @@ import { voiceAuthHeaders } from "./voice-auth.ts";
  * - POST /api/voice/check        {agent, lang}: a few lines through the live path, each judged whole:
  *                                {agent, lang, baselineHz, off, of, lines}
  * - POST /api/voice/recalibrate  {agent, lang}: measure her baseline again; her drift count starts over
+ *                                (both local-only, device-routes.ts; one at a time, a second gets 409)
  * - `voice_status` on /api/events {state: "up" | "down", since}: the local voice server stopped answering
  *                                or came back (the stage says so), sent on connect and on each change.
  */
@@ -31,6 +32,8 @@ export function registerVoiceWatchRoutes(
 ) {
   const call = deps.fetch ?? fetch;
   const base = () => deps.baseUrl().replace(/\/$/, "");
+  // One check or recalibration at a time: each holds the voice model for minutes.
+  let busy = false;
 
   /** The voice server's answer as is, or 503 with a plain reason when it can't be reached. */
   async function relay(path: string, init: RequestInit, timeoutMs: number) {
@@ -55,22 +58,30 @@ export function registerVoiceWatchRoutes(
       if (!parsed.success) return reply.code(400).send({ error: "agent and lang (en or ja) required" });
       const design = deps.designs().find((d) => d.key === parsed.data.agent);
       if (!design) return reply.code(404).send({ error: "No companion by that id." });
-      const payload = action === "check" ? { design, lines: 4 } : { design };
-      const { status, json } = await relay(
-        `/v1/voice/${action}?lang=${parsed.data.lang}`,
-        { method: "POST", headers: { "content-type": "application/json", ...voiceAuthHeaders() }, body: JSON.stringify(payload) },
-        CHECK_TIMEOUT_MS,
-      );
-      return reply.code(status).send(json);
+      if (busy) return reply.code(409).send({ error: "A voice check is already running." });
+      busy = true;
+      try {
+        const payload = action === "check" ? { design, lines: 4 } : { design };
+        const { status, json } = await relay(
+          `/v1/voice/${action}?lang=${parsed.data.lang}`,
+          { method: "POST", headers: { "content-type": "application/json", ...voiceAuthHeaders() }, body: JSON.stringify(payload) },
+          CHECK_TIMEOUT_MS,
+        );
+        return reply.code(status).send(json);
+      } finally {
+        busy = false;
+      }
     });
   }
 }
 
 /**
- * Watches the local voice server while anyone listens on /api/events: `onChange` gets "down" after
- * `downAfter` health checks in a row go unanswered (one slow answer is not an outage), and "up" when
- * it answers again. Starts as unknown, so a hub that never had voices doesn't announce anything until
- * they first come up. Only while `local()` (the local voices speak, not a cloud voice).
+ * Watches the local voice server from the first time a page listens on /api/events until the hub
+ * stops: `onChange` gets "down" after `downAfter` health checks in a row go unanswered (one slow
+ * answer is not an outage), and "up" when it answers again. Starts as unknown, so a hub that never
+ * had voices doesn't announce anything until they first come up. Only while `local()` (the local
+ * voices speak): switched to a cloud voice, it forgets what it knew, and a "down" it had said is
+ * taken back once with "up" so the stage doesn't keep saying her voice is gone.
  */
 export function createVoiceStatus(deps: {
   baseUrl: () => string;
@@ -106,7 +117,12 @@ export function createVoiceStatus(deps: {
   }
 
   async function tick() {
-    if (!deps.local()) return;
+    if (!deps.local()) {
+      if (state?.state === "down") deps.onChange({ state: "up", since: now().toISOString() });
+      state = null;
+      misses = 0;
+      return;
+    }
     if (await answers()) {
       misses = 0;
       set("up");

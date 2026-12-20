@@ -316,6 +316,9 @@ describe("pairing routes", () => {
     assert.ok(isLocalOnlyRoute("POST", "/api/mac/results"));
     assert.ok(isLocalOnlyRoute("GET", "/api/mac/anything"));
     assert.ok(isLocalOnlyRoute("PUT", "/api/connectors/:id/accounts/:account/secrets"));
+    assert.ok(isLocalOnlyRoute("POST", "/api/voice/check"));
+    assert.ok(isLocalOnlyRoute("POST", "/api/voice/recalibrate"));
+    assert.equal(isLocalOnlyRoute("GET", "/api/voice/drift"), false);
     assert.equal(isLocalOnlyRoute("GET", "/api/devices/me"), false);
     assert.equal(isLocalOnlyRoute("DELETE", "/api/devices/me"), false);
     assert.equal(isLocalOnlyRoute("PATCH", "/api/connectors/:id"), false);
