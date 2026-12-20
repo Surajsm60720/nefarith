@@ -174,6 +174,7 @@ The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VO
 | `NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL` | pinned | Use a different model. This drops the pinned version unless you also set the matching `…_REVISION`. |
 | `NEF_KOKORO_SOCKET_TIMEOUT` | `30` | Seconds a client may stop reading or sending before it's dropped, which frees a reply it held. |
 | `NEF_STEADY` | `1` | The pitch check on every English reply piece. `0` turns it off: English streams as it renders, with no retries. |
+| `NEF_STEADY_DRIFT_WINDOW` | `20` | How many of each companion's recent replies the live drift count keeps (Settings › Voice › Voice check). |
 | `NEF_STEADY_SHORT_S`, `NEF_STEADY_FIRST_PIECE_CHARS`, `NEF_STEADY_FIRST_PIECE_CHARS_JA`, `NEF_STEADY_FIRST_BUDGET_S`, `NEF_STEADY_FIRST_BUDGET_S_JA`, `NEF_STEADY_FIRST_SPLIT_CHARS`, and the `NEF_STEADY_*_ST` and `NEF_STEADY_BACKOFF_S` bands | tuned | Tuning for the pitch check: how long a first piece is, how long she may take to start, and how far a piece may drift. Leave them unless you're tuning voices; `docs/apps/ARCHITECTURE.md` lists each. |
 | `NEF_IRODORI_BAND_HZ` | `12` | How far (Hz) a Japanese piece may stray from her voice's pitch before it's rendered again. |
 
@@ -270,7 +271,7 @@ apps/macos/scripts/build-app.sh
 open apps/macos/build/Nefarith.app
 ```
 
-Its setup checks Node, installs packages, builds the web app, creates the voice environment and downloads the voices if you haven't already, and asks for your chat key, which it keeps in the Keychain. From then on it starts the voice server and the hub when it opens and stops them when it quits. Logs are in `~/Library/Logs/Nefarith/`.
+Its setup checks Node, installs packages, builds the web app, creates the voice environment and downloads the voices if you haven't already, and asks for your chat key, which it keeps in the Keychain. From then on it starts the voice server and the hub when it opens and stops them when it quits. If either stops on its own, the app starts it again after a short wait (1 s, then 3, 10, 30 and 60 s); after five stops in ten minutes it leaves it stopped and says so in Settings › Hub & Voices until you restart it. Logs are in `~/Library/Logs/Nefarith/`; if you move or delete that folder, the app starts new logs there. Settings › Voice › Voice check shows whether each companion keeps her own pitch: Check Voices has each say four lines (unheard) and reports Steady or Drifting, replies she has spoken are counted as they go, and Recalibrate measures a drifting voice again. On the stage, she says when her voice drops out and when it's back.
 
 If a hub or voice server is already running in a terminal (`npm run dev`), the app uses it instead of starting its own.
 
