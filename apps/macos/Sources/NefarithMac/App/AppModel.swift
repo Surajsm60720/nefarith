@@ -12,6 +12,8 @@ final class AppModel {
     let llm = LLMConfig()
     let machine = MachineCheck()
     let voices = VoiceInstaller()
+    /// Settings › Voice: whether each companion keeps her pitch (VoiceCheck.swift).
+    let voiceCheck = VoiceCheck()
     let profile = OwnerProfile()
     let connectors: ConnectorsModel
     /// Her 2D model on the stage: on, off, or hidden while the Mac is busy (StageModel.swift).

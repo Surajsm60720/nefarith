@@ -572,6 +572,7 @@ private struct AtAGlance: View {
     }
 
     private var voiceState: String {
+        if model.services.voiceRestart != nil { return "Restarting" }
         switch model.services.voice {
         case .running, .attached: return "Running"
         case .starting: return "Starting"
@@ -624,6 +625,7 @@ private struct VoicePane: View {
                 .transition(.opacity)
                 .settingsColumn(.span)
             }
+            VoiceHealthCard()
             VoicesPanel()
             // Replies, saved speech, talk or type, and conversation: the right-hand column.
             SpeechPanel(showsCache: true)
@@ -665,7 +667,7 @@ private struct ServicesPane: View {
         SettingsColumns {
             SettingsCard(title: "Running on this Mac", footer: attachedNote) {
                 CardRow {
-                    BadgeLabel(symbol: "server.rack", title: "Hub", detail: "Chat, memory and the stage. 127.0.0.1:8787")
+                    BadgeLabel(symbol: "server.rack", title: "Hub", detail: restartLine(model.services.hubRestart) ?? "Chat, memory and the stage. 127.0.0.1:8787")
                 } trailing: {
                     HStack {
                         StatusLabel(model.services.hub)
@@ -674,7 +676,7 @@ private struct ServicesPane: View {
                     }
                 }
                 CardRow(divider: false) {
-                    BadgeLabel(symbol: "waveform", title: "Voices", detail: "Speech and recognition. 127.0.0.1:8792")
+                    BadgeLabel(symbol: "waveform", title: "Voices", detail: restartLine(model.services.voiceRestart) ?? "Speech and recognition. 127.0.0.1:8792")
                 } trailing: {
                     HStack {
                         StatusLabel(model.services.voice)
@@ -697,6 +699,11 @@ private struct ServicesPane: View {
             }
             .settingsColumn(.trailing)
         }
+    }
+
+    /// Why it's starting again, while it is (Services.swift restarts a server that stopped on its own).
+    private func restartLine(_ note: RestartNote?) -> String? {
+        note.map { "Stopped on its own (\($0.why)). Starting again, try \($0.attempt) of \($0.limit)." }
     }
 
     private var attachedNote: String? {

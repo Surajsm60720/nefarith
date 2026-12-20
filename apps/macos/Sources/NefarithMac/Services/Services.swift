@@ -28,11 +28,27 @@ final class Services {
     /// Where the theatre loads from: Vite in development, the hub's built page otherwise.
     private(set) var theatreURL: URL = Services.hubURL
 
+    /// Set while a server that stopped on its own is being started again (Settings › Voice and
+    /// Hub & Voices say so); nil once it is up, or when the owner restarted it.
+    private(set) var voiceRestart: RestartNote?
+    private(set) var hubRestart: RestartNote?
+
     private var hubProcess: ManagedProcess?
     private var voiceProcess: ManagedProcess?
     /// Each voice start gets a number; a restart supersedes the start in flight, so an
     /// abandoned start can't leave the state on "Starting…" with nothing running.
     private var voiceStart = 0
+    /// The same for the hub: a pending automatic restart only runs if nothing started or stopped it meanwhile.
+    private var hubStart = 0
+    private var voicePolicy = RestartPolicy()
+    private var hubPolicy = RestartPolicy()
+    /// Health checks in a row the voice server we started didn't answer (a hang, not a slow reply).
+    private var voiceUnanswered = 0
+    /// The voice server stopped because it hung, so its exit is told as that.
+    private weak var hungVoice: ManagedProcess?
+    /// Quitting: nothing is started again.
+    private var stopping = false
+    private var repo: URL?
     private var pollTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
 
@@ -44,12 +60,17 @@ final class Services {
             hub = .failed("Couldn't find the Nefarith folder.")
             return
         }
+        self.repo = repo
+        stopping = false
         await startVoice(repo: repo)
         await startHub(repo: repo)
         startPolling(repo: repo)
     }
 
     func stopAll() {
+        stopping = true
+        voiceStart += 1
+        hubStart += 1
         pollTask?.cancel()
         hubProcess?.stop()
         voiceProcess?.stop()
@@ -62,6 +83,9 @@ final class Services {
     func restartHub(repo: URL?) async {
         guard let repo else { return }
         if hub == .attached { return }
+        hubStart += 1
+        hubPolicy.reset()
+        hubRestart = nil
         hubProcess?.stop(grace: 2)
         hubProcess = nil
         try? await Task.sleep(for: .milliseconds(600))
@@ -72,6 +96,9 @@ final class Services {
         guard let repo else { return }
         if voice == .attached { return }
         voiceStart += 1
+        voicePolicy.reset()
+        voiceRestart = nil
+        voiceUnanswered = 0
         voiceProcess?.stop(grace: 2)
         voiceProcess = nil
         voice = .stopped
@@ -135,6 +162,7 @@ final class Services {
                     guard let self, self.hubProcess === process else { return }
                     self.hubProcess = nil
                     self.hub = .failed(status == 0 ? "The hub stopped." : "The hub quit with an error. Details are in the hub log.")
+                    self.hubExited(process, repo: repo)
                 }
             }
         } catch {
@@ -148,6 +176,7 @@ final class Services {
             // Up means it takes this launch's secret: a hub still stopping (or anyone else's) answers 401.
             if await Self.hubAccepts() {
                 hub = .running
+                hubRestart = nil
                 theatreURL = Self.hubURL
                 return
             }
@@ -247,6 +276,7 @@ final class Services {
                     guard let self, self.voiceProcess === process else { return }
                     self.voiceProcess = nil
                     self.voice = .failed(status == 0 ? "The voice server stopped." : "The voice server quit with an error. Details are in the voice log.")
+                    self.voiceExited(process, repo: repo)
                 }
             }
         } catch {
@@ -261,18 +291,95 @@ final class Services {
             if await Self.reachable(Self.voiceURL.appending(path: "health")) {
                 guard attempt == voiceStart else { return }
                 voice = .running
+                voiceRestart = nil
+                voiceUnanswered = 0
                 voiceHealth = await VoiceHealth.fetch()
                 return
             }
             if voiceProcess !== process {
-                // The process ended (its exit handler set the reason) or was stopped.
-                if voice == .starting { voice = .stopped }
+                // The process ended (its exit handler set the reason, or is starting it again) or was stopped.
+                if voice == .starting, voiceRestart == nil { voice = .stopped }
                 return
             }
             try? await Task.sleep(for: .seconds(1))
         }
         guard attempt == voiceStart else { return }
         voice = .failed("The voice server didn't answer within 90 seconds. Details are in the voice log.")
+    }
+
+    // MARK: Starting again
+
+    /// The voice server we started ended on its own (not Restart, not quitting): start it again after a
+    /// wait, unless it has stopped too often lately. Never two at once: the new start waits for the old
+    /// process to be gone (it is, it exited) and checks the port first, as every start does.
+    private func voiceExited(_ process: ManagedProcess, repo: URL) {
+        let why = hungVoice === process ? "stopped answering" : process.exitDescription
+        guard !stopping, let delay = voicePolicy.next(at: Date()) else {
+            if !stopping {
+                process.note("The voice server ended (\(why)) and has stopped \(voicePolicy.limit) times in 10 minutes: not starting it again. Restart it in Settings › Voice.")
+                voice = .failed("The voice server keeps stopping. Details are in the voice log.")
+                voiceRestart = nil
+            }
+            return
+        }
+        let note = RestartNote(attempt: voicePolicy.attempts, limit: voicePolicy.limit, why: why, at: Date())
+        process.note("The voice server ended (\(why)). Starting it again in \(Int(delay)) s (try \(note.attempt) of \(note.limit)).")
+        voiceRestart = note
+        voice = .starting
+        let generation = voiceStart
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !self.stopping, generation == self.voiceStart, self.voiceProcess == nil else { return }
+            self.voice = .stopped
+            await self.startVoice(repo: repo)
+        }
+    }
+
+    private func hubExited(_ process: ManagedProcess, repo: URL) {
+        let why = process.exitDescription
+        guard !stopping, let delay = hubPolicy.next(at: Date()) else {
+            if !stopping {
+                process.note("The hub ended (\(why)) and has stopped \(hubPolicy.limit) times in 10 minutes: not starting it again. Restart it in Settings › Hub & Voices.")
+                hub = .failed("The hub keeps stopping. Details are in the hub log.")
+                hubRestart = nil
+            }
+            return
+        }
+        let note = RestartNote(attempt: hubPolicy.attempts, limit: hubPolicy.limit, why: why, at: Date())
+        process.note("The hub ended (\(why)). Starting it again in \(Int(delay)) s (try \(note.attempt) of \(note.limit)).")
+        hubRestart = note
+        hub = .starting
+        let generation = hubStart
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !self.stopping, generation == self.hubStart, self.hubProcess == nil else { return }
+            self.hub = .stopped
+            await self.startHub(repo: repo)
+        }
+    }
+
+    /// Six health checks in a row unanswered (30 s) from a voice server we started that is still running:
+    /// it hangs. Stopped, so its exit starts it again. A long reply doesn't count: /health answers on
+    /// its own thread while a reply renders.
+    static let voiceHangChecks = 6
+
+    private func watchVoiceAnswers() async {
+        guard voice == .running, let process = voiceProcess, process.isRunning else {
+            voiceUnanswered = 0
+            return
+        }
+        if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+            voiceUnanswered = 0
+            return
+        }
+        guard voiceProcess === process else { return }
+        voiceUnanswered += 1
+        guard voiceUnanswered >= Self.voiceHangChecks else { return }
+        voiceUnanswered = 0
+        process.note("The voice server hasn't answered for 30 s: stopping it so it starts again.")
+        hungVoice = process
+        // Its exit handler runs as for any other exit (voiceExited), so the restart is counted and capped.
+        process.stop(grace: 2)
     }
 
     // MARK: Health
@@ -284,6 +391,7 @@ final class Services {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self else { return }
                 if self.voice.isUp { self.voiceHealth = await VoiceHealth.fetch() }
+                await self.watchVoiceAnswers()
                 // A voice server we only attached to (one a previous launch left behind) goes away
                 // with its old parent when the app is relaunched: start our own instead of going quiet.
                 if self.voice == .attached, !(await Self.reachable(Self.voiceURL.appending(path: "health"))) {
