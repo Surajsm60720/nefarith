@@ -39,6 +39,26 @@ struct VoiceSupervisionTests {
         #expect(mode == 0o600)
     }
 
+    @Test func aBigLogIsKeptAsTheOneBeforeOnceALaunchNotOnEveryRestart() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appending(path: "nef-logs-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appending(path: "hub.log")
+        try Data(repeating: 65, count: 5_000_001).write(to: url)
+        let first = LogFile(directory: dir, name: "hub")
+        first.write(Data("fresh\n".utf8))
+        #expect(try String(contentsOf: url, encoding: .utf8) == "fresh\n")
+        let older = dir.appending(path: "hub.1.log")
+        #expect((try fm.attributesOfItem(atPath: older.path)[.size] as? Int) == 5_000_001)
+        // The hub started again this launch, its log over 5 MB again: it carries on in the same file.
+        try Data(repeating: 66, count: 5_000_001).write(to: url)
+        let again = LogFile(directory: dir, name: "hub")
+        again.write(Data("after a restart\n".utf8))
+        #expect((try fm.attributesOfItem(atPath: url.path)[.size] as? Int) == 5_000_001 + 16)
+        #expect((try fm.attributesOfItem(atPath: older.path)[.size] as? Int) == 5_000_001)
+    }
+
     @Test func eachCompanionsRowSaysSteadyOrDriftingInPlainWords() {
         typealias C = VoiceCheck.Count
         let never = VoiceCheck.summary(checked: nil, live: nil)

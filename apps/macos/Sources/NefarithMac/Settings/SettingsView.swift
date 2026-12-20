@@ -701,9 +701,9 @@ private struct ServicesPane: View {
         }
     }
 
-    /// Why it's starting again, while it is (Services.swift restarts a server that stopped on its own).
+    /// That it's starting again, while it is (Services.swift restarts a server that stopped on its own).
     private func restartLine(_ note: RestartNote?) -> String? {
-        note.map { "Stopped on its own (\($0.why)). Starting again, try \($0.attempt) of \($0.limit)." }
+        note.map(\.line)
     }
 
     private var attachedNote: String? {

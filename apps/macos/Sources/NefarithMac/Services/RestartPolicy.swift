@@ -34,4 +34,7 @@ struct RestartNote: Equatable, Sendable {
     /// How it ended: "exit 1", "signal 9", or "stopped answering".
     var why: String
     var at: Date
+
+    /// What Settings says while it starts again (how it ended stays in its log).
+    var line: String { "It stopped unexpectedly. Starting it again (\(attempt) of \(limit))." }
 }

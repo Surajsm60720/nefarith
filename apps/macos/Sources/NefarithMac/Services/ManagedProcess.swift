@@ -113,11 +113,17 @@ final class LogFile: @unchecked Sendable {
     private let directory: URL
     private let lock = NSLock()
     private var handle: FileHandle?
+    /// Logs already looked at this launch: a process started again (a restart) keeps writing to its log.
+    nonisolated(unsafe) private static var seen = Set<String>()
+    private static let seenLock = NSLock()
 
     init(directory: URL, name: String) {
         self.directory = directory
         url = directory.appending(path: "\(name).log")
-        handle = open(trim: true)
+        Self.seenLock.lock()
+        let first = Self.seen.insert(url.path).inserted
+        Self.seenLock.unlock()
+        handle = open(trim: first)
     }
 
     func write(_ data: Data) {
@@ -143,9 +149,12 @@ final class LogFile: @unchecked Sendable {
     private func open(trim: Bool) -> FileHandle? {
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Keep logs small: start fresh past 5 MB (on launch only).
+        // Keep logs small: past 5 MB, the first time this launch, it becomes <name>.1.log (the one before goes)
+        // and a fresh one starts, so what led up to a crash is still there to read.
         if trim, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 5_000_000 {
-            try? fm.removeItem(at: url)
+            let older = url.deletingPathExtension().appendingPathExtension("1.log")
+            try? fm.removeItem(at: older)
+            try? fm.moveItem(at: url, to: older)
         }
         if !fm.fileExists(atPath: url.path) {
             fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings › Voice: is the voice server up (and is it starting again after it stopped on its own),
-/// and does each companion keep her own pitch? "Check voices" has each say a few lines to the server,
+/// and does each companion keep her own pitch? "Check Voices" has each say a few lines to the server,
 /// unheard, and measures them; replies she has spoken are counted as they go (VoiceCheck.swift).
 struct VoiceHealthCard: View {
     @Environment(AppModel.self) private var model
@@ -11,7 +11,7 @@ struct VoiceHealthCard: View {
         let up = model.services.voice.isUp
         SettingsCard(
             title: "Voice check",
-            footer: "Check voices has each companion say four lines to the voice server, unheard, and measures her pitch. Recalibrate measures her usual pitch again."
+            footer: "Each companion says four short lines silently so her pitch can be measured. Recalibrate re-learns her usual pitch."
         ) {
             CardRow {
                 BadgeLabel(symbol: "waveform", title: "Voices", detail: serverDetail)
@@ -34,7 +34,7 @@ struct VoiceHealthCard: View {
                 }
             }
             CardRow(divider: false) {
-                BadgeLabel(symbol: "checkmark.seal", title: "Check voices", detail: up ? languagesLine : "Voices aren't running.")
+                BadgeLabel(symbol: "checkmark.seal", title: "Check Voices", detail: up ? languagesLine : "Voices aren't running.")
             } trailing: {
                 if check.running {
                     Button("Stop") { check.cancel() }
@@ -64,7 +64,7 @@ struct VoiceHealthCard: View {
     /// The server row: why it's starting again, when it is.
     private var serverDetail: String {
         if let note = model.services.voiceRestart {
-            return "Stopped on its own (\(note.why)). Starting again, try \(note.attempt) of \(note.limit)."
+            return note.line
         }
         return "Speaks and listens on this Mac."
     }

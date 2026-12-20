@@ -88,6 +88,8 @@ final class Services {
         hubRestart = nil
         hubProcess?.stop(grace: 2)
         hubProcess = nil
+        // Also ends a restart's wait ("Starting" with no process), or startHub would think it already started.
+        hub = .stopped
         try? await Task.sleep(for: .milliseconds(600))
         await startHub(repo: repo)
     }
@@ -363,12 +365,12 @@ final class Services {
     /// its own thread while a reply renders.
     static let voiceHangChecks = 6
 
-    private func watchVoiceAnswers() async {
+    private func watchVoiceAnswers(answered: Bool) {
         guard voice == .running, let process = voiceProcess, process.isRunning else {
             voiceUnanswered = 0
             return
         }
-        if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+        if answered {
             voiceUnanswered = 0
             return
         }
@@ -390,11 +392,13 @@ final class Services {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self else { return }
-                if self.voice.isUp { self.voiceHealth = await VoiceHealth.fetch() }
-                await self.watchVoiceAnswers()
+                // One /health read a poll: what Settings shows, whether ours hangs, whether an attached one went.
+                let health = self.voice.isUp ? await VoiceHealth.fetch() : nil
+                if self.voice.isUp { self.voiceHealth = health }
+                self.watchVoiceAnswers(answered: health != nil)
                 // A voice server we only attached to (one a previous launch left behind) goes away
                 // with its old parent when the app is relaunched: start our own instead of going quiet.
-                if self.voice == .attached, !(await Self.reachable(Self.voiceURL.appending(path: "health"))) {
+                if self.voice == .attached, health == nil {
                     self.voice = .stopped
                     await self.startVoice(repo: repo)
                 }
