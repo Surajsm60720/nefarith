@@ -619,6 +619,8 @@ export function createEventChannel(deps: {
   onSpeaker?: (event: SpeakerEvent) => void;
   /** Camera mode on or off (`camera_mode` event, raw JSON): on connect and whenever it changes (cameraMode.ts). */
   onCameraMode?: (data: string) => void;
+  /** Her local voice stopped answering or came back (`voice_status` event, raw JSON): on connect and on each change (voiceStatus.ts). */
+  onVoiceStatus?: (data: string) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -673,6 +675,10 @@ export function createEventChannel(deps: {
     es.addEventListener("camera_mode", (message) => {
       if (source !== es) return;
       deps.onCameraMode?.(message.data);
+    });
+    es.addEventListener("voice_status", (message) => {
+      if (source !== es) return;
+      deps.onVoiceStatus?.(message.data);
     });
     es.addEventListener("speaker", (message) => {
       if (source !== es) return;

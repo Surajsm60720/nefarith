@@ -74,6 +74,7 @@ import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usag
 import { dayKey, eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
+import { createVoiceStatus, registerVoiceWatchRoutes } from "./voice-watch.ts";
 import { applyInterrupt, interruptedNote, interruptSchema, type Interrupt } from "./interrupt.ts";
 import type { TakeThread } from "./listen.ts";
 import { localTimeZone } from "./intl-cache.ts";
@@ -214,6 +215,8 @@ type Deps = {
   turnLimits?: Partial<TurnLimits>;
   /** Which speech models are installed (voice-models.ts); defaults to asking the voice CLI. */
   voiceModels?: VoiceModels;
+  /** How often the voice server's health is read for the stage's `voice_status` (5 s); 0 never (tests). */
+  voiceStatusIntervalMs?: number;
   /** Where phones can reach this hub (hub-network.ts); defaults to this machine's interfaces and the Tailscale CLI. */
   network?: {
     tailscaleName?: () => Promise<string | null>;
@@ -498,6 +501,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     models: deps.voiceModels ?? createVoiceModels({ root: cfg.root, designs: voiceDesigns }),
     designs: voiceDesigns,
   });
+  // Pitch checks, live drift and recalibration for Settings › Voice (voice-watch.ts).
+  registerVoiceWatchRoutes(app, { baseUrl: () => cfg.kokoroUrl, designs: voiceDesigns });
 
   // Only the Mac app (local, `x-nef-client: macos`, no Origin) posts under /api/mac/: a page gets 403.
   const onlyTheMac = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -752,6 +757,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // The Mac app's last event stream closed (it quit, or lost the hub): camera mode can't be on without it.
   const events = createEventStream({ onNativeGone: () => cameraMode.stop("mac_gone") });
   cameraMode.onChange((view) => events.broadcast("camera_mode", view));
+  // The local voice server stopped answering, or came back: the stage says so (voice-watch.ts).
+  const voiceStatus = createVoiceStatus({
+    baseUrl: () => cfg.kokoroUrl,
+    local: () => db.settings.resolve().speech.value === "qwen",
+    onChange: (state) => events.broadcast("voice_status", state),
+    intervalMs: deps.voiceStatusIntervalMs,
+  });
+  app.addHook("onClose", async () => voiceStatus.stop());
   // Hub → Mac requests (Apple Calendar) go out on the Mac app's own event stream.
   macRequests.attach((event, data) => events.sendNative(event, data));
   const now = deps.now ?? (() => new Date());
@@ -829,12 +842,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     onConnect: ({ native, deviceId }) => {
       // The Mac app (re)connected: connectors forget what it couldn't do before (Weather's location).
       if (native) macRequests.connected();
+      // Watched from the first page or app that listens: a hub nobody looks at doesn't poll.
+      if (deps.voiceStatusIntervalMs !== 0) voiceStatus.start();
       memoriesWaiting = countWaiting();
       return [
         ["memories", { waiting: memoriesWaiting }],
         ["speaker", speakerRoutes.view(deviceId)],
         // Camera mode as it is now: the stage's "Camera on" pill, and the Mac's session (off ends it there too).
         ["camera_mode", cameraMode.view()],
+        // Whether her voice is up, once known.
+        ...(voiceStatus.view() ? ([["voice_status", voiceStatus.view()]] as [string, unknown][]) : []),
       ];
     },
     speakHere: (reminder, deviceId) => speakerRoutes.saysReminder(reminder, deviceId),

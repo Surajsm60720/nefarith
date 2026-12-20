@@ -80,6 +80,7 @@ import {
 import { failureFor, isTalkError, talkLine, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
+import { parseVoiceStatusEvent, VOICE_BACK_MS, voiceStatusLine } from "./voiceStatus.ts";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
@@ -279,6 +280,10 @@ export default function App() {
    * under it until handled or the owner moves on.
    */
   const [visiting, setVisiting] = useState<ReminderEvent | null>(null);
+  /** Her voice went quiet on its own, or just came back: said in the dialogue box (voiceStatus.ts). */
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const voiceDownSeen = useRef(false);
+  const voiceNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Chats where a reminder went off while another chat was open: marked in the list until opened. */
   const [markedChats, setMarkedChats] = useState<ReadonlySet<string>>(() => new Set());
   /** Lines the owner already acted on: a tap on Done or Snooze never plays its queued line. */
@@ -1910,6 +1915,16 @@ export default function App() {
       // A short name set in the Mac app or by asking her: the cast strip and editor follow.
       onNames: () => setCastTick((tick) => tick + 1),
       onSpeaker: (event) => onSpeakerRef.current(event),
+      onVoiceStatus: (data) => {
+        const state = parseVoiceStatusEvent(data);
+        if (!state) return;
+        if (voiceNoteTimer.current) clearTimeout(voiceNoteTimer.current);
+        voiceNoteTimer.current = null;
+        const line = voiceStatusLine(state, voiceDownSeen.current);
+        voiceDownSeen.current = state === "down";
+        setVoiceNote(line);
+        if (line && state === "up") voiceNoteTimer.current = setTimeout(() => setVoiceNote(null), VOICE_BACK_MS);
+      },
       onCameraMode: (data) => {
         const on = parseCameraModeEvent(data);
         if (on === null) return;
@@ -2330,6 +2345,8 @@ export default function App() {
   const stageLine = stageReply?.role === "assistant" ? stageReply : undefined;
   function dialogueText(): string {
     if (caption) return caption;
+    // Her voice going quiet or coming back, while nothing newer is being said.
+    if (voiceNote && !liveLine && !streaming) return voiceNote;
     if (visiting && visitingShown) {
       // Not the companion on stage: her name with it, so it isn't read as theirs.
       return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${displayNameFor(manifest, visiting.agentId)}: ${visiting.line}`;
