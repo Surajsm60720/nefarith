@@ -225,6 +225,14 @@ class Calibrator:
         with self._lock:
             return self._known.get(name)
 
+    def forget(self, name: str) -> None:
+        """Measure her again on next use (Settings' Recalibrate): her kept baseline is removed. A
+        measurement already running finishes and stands."""
+        with self._lock:
+            self._known.pop(name, None)
+            self._failed.pop(name, None)
+        self.path(name).unlink(missing_ok=True)
+
     def failed(self, name: str) -> bool:
         with self._lock:
             return name in self._failed and name not in self._jobs

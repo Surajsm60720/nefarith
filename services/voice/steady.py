@@ -384,6 +384,31 @@ def judge_join(verdict: Verdict, head_hz: float, band: Band = Band()) -> Verdict
     return Verdict(verdict.hz, verdict.off_st, head_hz, st, verdict.voiced, False, "join", round(abs(st) - band.phrase_st, 2))
 
 
+JOIN_GAP_S = 0.12
+
+
+def judge_in_reply(verdict: Verdict, before: np.ndarray, audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band()) -> Verdict:
+    """A later piece of a reply, judged in the reply: what she has already said of it (in band) and this
+    take, whole, as tools/checks/voice-steady.py judges a reply. Each piece alone can sit in her band
+    while one sits apart from the rest (a clause split's second half 4 st above its first, in Yuri's
+    wide band): that is the drift a listener hears. Out only because of the join: `join`, which is
+    always worth a retry (`far`)."""
+    if not verdict.ok or before.size == 0 or baseline_hz <= 0:
+        return verdict
+    gap = np.zeros(int(rate * JOIN_GAP_S), dtype=np.float32)
+    whole = judge(np.concatenate([np.asarray(before, dtype=np.float32).reshape(-1), gap, np.asarray(audio, dtype=np.float32).reshape(-1)]), rate, baseline_hz, band)
+    if whole.ok:
+        return verdict
+    # Whose stretch sits apart: when it is nearer what was already said than this take, another take of
+    # this piece can't mend it (that audio is out), so this take stands as judged alone.
+    said = fold_octaves(f0_track(np.asarray(before, dtype=np.float32).reshape(-1), rate))
+    said_hz = float(np.median(said[said > 0])) if np.any(said > 0) else 0.0
+    if whole.worst_hz > 0 and said_hz > 0 and verdict.hz > 0:
+        if abs(semitones(whole.worst_hz, said_hz)) < abs(semitones(whole.worst_hz, verdict.hz)):
+            return verdict
+    return Verdict(verdict.hz, verdict.off_st, whole.worst_hz, whole.worst_st, verdict.voiced, False, "join", whole.over_st)
+
+
 UNJUDGED = Verdict(0.0, 0.0, 0.0, 0.0, 0, True, "unjudged")
 
 

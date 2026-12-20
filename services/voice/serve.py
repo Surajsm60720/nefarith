@@ -53,7 +53,8 @@ from render_guard import (  # noqa: E402
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 from baselines import Activity, Baseline, Busy, Calibrator, file_digest  # noqa: E402
-from steady import Band, Pacing, Take, judge, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
+from steady import Band, Pacing, Take, judge, judge_in_reply, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
+from voice_watch import DriftTally, ReplyWatch, check_lines  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
 from models import configure_cache, model as voice_model, reference_name  # noqa: E402
 
@@ -535,6 +536,7 @@ def clone_chunks(
     baseline: Baseline | None = None,
     streamed: bool = False,
     pacing: Pacing | None = None,
+    watch: ReplyWatch | None = None,
 ):
     """Qwen clone audio in chunks, piece by piece, bounded by the guard: each
     piece stops at its own token cap, and the reply's deadline or a hang-up is
@@ -550,12 +552,18 @@ def clone_chunks(
     import mlx.core as mx
 
     checked = STEADY and baseline is not None
+    if checked and watch is not None:
+        watch.checked_against(baseline.hz, baseline.band)  # type: ignore[union-attr]
     pacing = pacing or Pacing(live=False)
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
     pieces = reply_pieces(text, streamed, checked, first_split=FIRST_SPLIT_CHARS if lang != "j" else 0)
     # A first piece that ends mid-sentence (split at a clause break): the next finishes the sentence
     # and must sound like the same voice as it, not just sit in her band.
     head_hz = 0.0
+    # What she has said of this reply so far, while all of it was in band: each later piece is judged
+    # in it too (steady.judge_in_reply), so a sentence that sits apart from the rest is rendered again.
+    said: list[np.ndarray] = []
+    said_ok = True
     clone = tts.get("qwen")
     options = {} if QWEN_CLONE_TEMPERATURE is None else {"temperature": QWEN_CLONE_TEMPERATURE}
 
@@ -602,9 +610,12 @@ def clone_chunks(
 
             joins = index == 1 and not ends_sentence(pieces[0])
 
-            def measure(audio, band=baseline.band, joins=joins):
+            context = np.concatenate(said) if said and said_ok else np.zeros(0, dtype=np.float32)
+
+            def measure(audio, band=baseline.band, joins=joins, context=context):
                 verdict = judge(audio, SAMPLE_RATE, baseline.hz, band)
-                return judge_join(verdict, head_hz, band) if joins else verdict
+                verdict = judge_join(verdict, head_hz, band) if joins else verdict
+                return judge_in_reply(verdict, context, audio, SAMPLE_RATE, baseline.hz, band)
 
             best, takes = pick_take(
                 take,
@@ -617,6 +628,8 @@ def clone_chunks(
             report(who, lang, best, takes, baseline)
             if index == 0:
                 head_hz = best.verdict.hz
+            said.append(best.audio)
+            said_ok = said_ok and best.good
             for chunk in sliced(best.audio, interval_s):
                 samples = edges.push(chunk)
                 if samples.size:
@@ -693,7 +706,10 @@ def reply_text(segments: list[dict]) -> str:
     return text
 
 
-def stream_audio(segments: list[dict], lang: str, design: dict, delivery: dict | None = None, cancelled=None, checked: bool = True):
+def stream_audio(
+    segments: list[dict], lang: str, design: dict, delivery: dict | None = None, cancelled=None, checked: bool = True,
+    tally: bool = True, watch: ReplyWatch | None = None,
+):
     """Yield float32 audio pieces as the model produces them, plus the engine used.
 
     Qwen streams roughly every STREAM_INTERVAL_S of audio, so playback can
@@ -703,7 +719,7 @@ def stream_audio(segments: list[dict], lang: str, design: dict, delivery: dict |
     A render past its deadline, or whose client hung up, raises RenderCut.
     """
     with tts_lock:
-        yield from shape_stream(_stream_audio(segments, lang, design, cancelled, checked), delivery)
+        yield from shape_stream(_stream_audio(segments, lang, design, cancelled, checked, tally, watch), delivery)
 
 
 def irodori_reference(key: str, caption: str, target_hz: float = 0.0) -> Path:
@@ -836,7 +852,10 @@ def voice_name(lang: str, design: dict) -> str:
     return japanese_name(str(design.get("key") or "voice"), ja) if ja is not None else english_reference(design).stem
 
 
-def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: bool = False, checked: bool = True, pacing: Pacing | None = None):
+def irodori_chunks(
+    text: str, key: str, ja: dict, guard: RenderGuard, streamed: bool = False, checked: bool = True, pacing: Pacing | None = None,
+    watch: ReplyWatch | None = None,
+):
     """Irodori audio piece by piece (it renders a piece whole), resampled to SAMPLE_RATE.
 
     Each piece is checked against her pitch band before it is handed on (steady.py) and rendered
@@ -845,6 +864,8 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
     from scipy.signal import resample_poly
 
     voice, seeds, baseline, target = japanese_setup(key, ja, checked)
+    if baseline is not None and watch is not None:
+        watch.checked_against(baseline.hz, baseline.band)
     # Making her reference (once per voice) doesn't count against this reply's deadline.
     guard.started = guard.clock()
     pacing = pacing or Pacing(live=False)
@@ -853,6 +874,9 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
     check = baseline is not None
     pieces = reply_pieces(text, streamed, check, FIRST_PIECE_CHARS_JA, IRODORI_PACE)
     settle = (lambda verdict: abs(verdict.hz - target) <= IRODORI_BAND_HZ) if target else (lambda verdict: True)
+    # As in clone_chunks: each later piece is judged in what she has said so far (in band).
+    said: list[np.ndarray] = []
+    said_ok = True
     for index, piece in enumerate(pieces):
         if index:
             pacing.sent(gap.size / SAMPLE_RATE)
@@ -862,10 +886,18 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
             parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in guard.watch(locked(model.generate(text=piece, seed=seed, **voice)))]
             return (np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)), False
 
+        context = np.concatenate(said) if said and said_ok else np.zeros(0, dtype=np.float32)
+
+        def measure(audio, context=context):
+            if baseline is None:
+                return judge(audio, IRODORI_RATE, 0.0)
+            verdict = judge(audio, IRODORI_RATE, baseline.hz, baseline.band)
+            return judge_in_reply(verdict, context, audio, IRODORI_RATE, baseline.hz, baseline.band)
+
         best, takes = pick_take(
             take,
             seeds if check else seeds[:1],
-            (lambda audio: judge(audio, IRODORI_RATE, baseline.hz, baseline.band)) if baseline else (lambda audio: judge(audio, IRODORI_RATE, 0.0)),
+            measure,
             may_retry=retry_rule(guard, pacing),
             settle=settle,
             more=(lambda takes: short_seeds(takes, IRODORI_RATE, SHORT_TAKE_S, SHORT_SEEDS)) if check else (lambda takes: ()),
@@ -873,6 +905,8 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
         )
         if baseline is not None:
             report(key, "j", best, takes, baseline)
+            said.append(best.audio)
+            said_ok = said_ok and best.good
         edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
         samples = edges.push(resample_poly(best.audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
         if samples.size:
@@ -884,21 +918,53 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
             yield tail
 
 
-def _stream_audio(segments: list[dict], lang: str, design: dict, cancelled=None, checked: bool = True):
+def _stream_audio(
+    segments: list[dict], lang: str, design: dict, cancelled=None, checked: bool = True, tally: bool = True,
+    watch: ReplyWatch | None = None,
+):
     ja = japanese_voice(lang, design)
     text = reply_text(segments)
     key = str(design.get("key") or "voice")
     # She is speaking now: retries are paced so she neither starts late nor stops mid-reply.
     pacing = Pacing(live=True, first_budget_s=FIRST_BUDGET_S_JA if ja is not None else FIRST_BUDGET_S)
+    # The whole reply as sent, judged once it ends: the live drift count (voice_watch.py).
+    watch = watch or ReplyWatch(SAMPLE_RATE)
     if ja is not None:
-        for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled), streamed=True, checked=checked, pacing=pacing):
+        for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled), streamed=True, checked=checked, pacing=pacing, watch=watch):
+            watch.heard(samples)
             yield samples, "irodori"
+    else:
+        ref = english_reference(design)
+        baseline = english_baseline(ref, checked)
+        guard = RenderGuard(text, cancelled)
+        for samples in clone_chunks(text, ref, lang, guard, STREAM_INTERVAL_S, key, baseline, streamed=True, pacing=pacing, watch=watch):
+            watch.heard(samples)
+            yield samples, "qwen"
+    if tally:
+        count_reply(key, lang, watch)
+
+
+# Live replies per voice that went out off her pitch, judged whole (voice_watch.py): GET /v1/voice/drift.
+drift = DriftTally(VOICES_DIR / "live-drift.json")
+
+
+def count_reply(key: str, lang: str, watch: ReplyWatch) -> None:
+    """Judge a finished live reply whole and count it; one voice.log line when it went out off her pitch.
+    A measurement that throws is logged and not counted: the count must never cost her a reply."""
+    try:
+        verdict = watch.verdict()
+    except Exception as exc:  # noqa: BLE001
+        log_failure(f"voice-steady reply ({key})", exc)
         return
-    ref = english_reference(design)
-    baseline = english_baseline(ref, checked)
-    guard = RenderGuard(text, cancelled)
-    for samples in clone_chunks(text, ref, lang, guard, STREAM_INTERVAL_S, key, baseline, streamed=True, pacing=pacing):
-        yield samples, "qwen"
+    if verdict is None:
+        return
+    drift.record(key, lang, verdict.ok, verdict.reason)
+    if not verdict.ok:
+        print(
+            f"voice-steady reply-off: {key} {'ja' if lang == 'j' else 'en'} median={verdict.hz:.0f}Hz ({verdict.off_st:+.1f} st) "
+            f"worst={verdict.worst_hz:.0f}Hz ({verdict.worst_st:+.1f} st) baseline={watch.baseline_hz:.0f}Hz reason={verdict.reason}",
+            flush=True,
+        )
 
 
 def english_reference(design: dict) -> Path:
@@ -977,6 +1043,38 @@ def log_failure(what: str, exc: BaseException) -> None:
     print(f"{what} failed: {exc!r}\n{''.join(traceback.format_exception(exc)).rstrip()}", flush=True)
 
 
+def wait_baseline(lang: str, design: dict, ja: dict | None) -> Baseline | None:
+    """Her baseline, measured now if it isn't yet (her model is loaded for it; it is measured in the
+    background while the server is idle, so the caller must not count as activity). None when it
+    can't be measured within BASELINE_WAIT_S."""
+    key = str(design.get("key") or "voice")
+
+    def lookup() -> Baseline | None:
+        with tts_lock:
+            if ja is not None:
+                tts.get("irodori")
+                return japanese_setup(key, ja)[2]
+            tts.get("qwen")
+            return english_baseline(english_reference(design))
+
+    baseline = lookup()
+    deadline = time.monotonic() + BASELINE_WAIT_S
+    while baseline is None and time.monotonic() < deadline:
+        time.sleep(0.5)
+        baseline = lookup()
+        if baseline is None and calibrator.failed(voice_name(lang, design)):
+            break
+    return baseline
+
+
+def baseline_json(baseline: Baseline) -> dict:
+    band = baseline.band
+    return {
+        "hz": round(baseline.hz, 1), "steady": True, "band_st": band.piece_st, "phrase_st": band.phrase_st,
+        "contrast_st": band.contrast_st, "window_st": band.window_st, "lines": [round(x, 1) for x in baseline.lines],
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # Read and write timeout on every connection (StreamRequestHandler applies it).
@@ -999,9 +1097,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return length
 
-    def _stream(self, segments, lang, design, delivery=None, checked: bool = True) -> None:
+    def _stream(self, segments, lang, design, delivery=None, checked: bool = True, tally: bool = True) -> None:
         """Raw 16-bit mono PCM, sent in HTTP chunks as the model produces it."""
-        pieces = stream_audio(segments, lang, design, delivery, self._client_gone, checked)
+        pieces = stream_audio(segments, lang, design, delivery, self._client_gone, checked, tally)
         try:
             first, used = next(pieces)
         except StopIteration:
@@ -1096,6 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if self._refused("GET", path):
             return
+        if path == "/v1/voice/drift":
+            # Live replies that went out off her pitch, per voice and language (voice_watch.DriftTally).
+            self._json(200, {"window": drift.window, "voices": drift.view()})
+            return
         if path in ("/health", "/v1/models"):
             refresh_downloads()
             self._json(
@@ -1189,23 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             ja = check_request(lang, design)
-            key = str(design.get("key") or "voice")  # type: ignore[union-attr]
-
-            def lookup() -> Baseline | None:
-                with tts_lock:
-                    if ja is not None:
-                        tts.get("irodori")
-                        return japanese_setup(key, ja)[2]
-                    tts.get("qwen")
-                    return english_baseline(english_reference(design))  # type: ignore[arg-type]
-
-            baseline = lookup()
-            deadline = time.monotonic() + BASELINE_WAIT_S
-            while baseline is None and time.monotonic() < deadline:
-                time.sleep(0.5)
-                baseline = lookup()
-                if baseline is None and calibrator.failed(voice_name(lang, design)):  # type: ignore[arg-type]
-                    break
+            baseline = wait_baseline(lang, design, ja)  # type: ignore[arg-type]
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
@@ -1216,11 +1302,109 @@ class Handler(BaseHTTPRequestHandler):
         if baseline is None:
             self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
             return
-        band = baseline.band
+        self._json(200, baseline_json(baseline))
+
+    def _design_body(self) -> tuple[str, dict | None, dict] | None:
+        """?lang=en|ja and a JSON body with {design, …}: (lang, design, body), or None after answering 400."""
+        lang = "j" if (parse_qs(urlsplit(self.path).query).get("lang") or ["en"])[0] in ("j", "ja") else "en"
+        length = self._length(200_000)
+        if length is None:
+            return None
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeError):
+            payload = None
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "A JSON body with {design} is required"})
+            return None
+        design = payload.get("design") if isinstance(payload.get("design"), dict) else None
+        return lang, design, payload
+
+    def _check(self) -> None:
+        """POST /v1/voice/check?lang=en|ja with {design, lines?}: a few of the check tool's replies
+        (voice_watch.CHECK_LINES, 4 by default) through the live streaming path, each judged whole
+        against her baseline as tools/checks/voice-steady.py judges it. Not counted as live drift.
+        Answers {agent, lang, baselineHz, off, of, lines: [{text, ok, reason, hz, offSt, worstSt}]}."""
+        parsed = self._design_body()
+        if parsed is None:
+            return
+        lang, design, payload = parsed
+        if not STEADY:
+            self._json(409, {"error": "The pitch check is off on this server (NEF_STEADY=0)."})
+            return
+        try:
+            count = int(payload.get("lines") or 4)
+        except (TypeError, ValueError):
+            count = 4
+        try:
+            ja = check_request(lang, design)
+            baseline = wait_baseline(lang, design, ja)  # type: ignore[arg-type]
+            if baseline is None:
+                self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
+                return
+            rows = []
+            for text in check_lines(lang, count):
+                if self._client_gone():
+                    self.close_connection = True
+                    return
+                watch = ReplyWatch(SAMPLE_RATE)
+                with activity:
+                    for _ in stream_audio([{"text": text}], lang, design, None, self._client_gone, True, tally=False, watch=watch):  # type: ignore[arg-type]
+                        pass
+                verdict = watch.verdict()
+                if verdict is None:
+                    continue
+                rows.append({
+                    "text": text, "ok": verdict.ok, "reason": verdict.reason, "hz": round(verdict.hz, 1),
+                    "offSt": round(verdict.off_st, 2), "worstSt": round(verdict.worst_st, 2),
+                })
+        except RenderCut as cut:
+            self._cut(cut)
+            return
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
+            return
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
+            log_failure("voice check", exc)
+            self._json(500, {"error": SERVER_ERROR})
+            return
+        off = sum(not row["ok"] for row in rows)
+        key = str(design.get("key") or "voice")  # type: ignore[union-attr]
+        print(f"voice-steady check: {key} {'ja' if lang == 'j' else 'en'} {off} of {len(rows)} lines off", flush=True)
         self._json(200, {
-            "hz": round(baseline.hz, 1), "steady": True, "band_st": band.piece_st, "phrase_st": band.phrase_st,
-            "contrast_st": band.contrast_st, "window_st": band.window_st, "lines": [round(x, 1) for x in baseline.lines],
+            "agent": key, "lang": "ja" if lang == "j" else "en", "baselineHz": round(baseline.hz, 1),
+            "off": off, "of": len(rows), "lines": rows,
         })
+
+    def _recalibrate(self) -> None:
+        """POST /v1/voice/recalibrate?lang=en|ja with {design}: forget her baseline and measure it
+        again (as on first use: in the background while idle, a minute or two), and start her live
+        drift count over. Answers her new baseline as /v1/voice/baseline does."""
+        parsed = self._design_body()
+        if parsed is None:
+            return
+        lang, design, _ = parsed
+        if not STEADY:
+            self._json(409, {"error": "The pitch check is off on this server (NEF_STEADY=0)."})
+            return
+        try:
+            ja = check_request(lang, design)
+            name = voice_name(lang, design)  # type: ignore[arg-type]
+            calibrator.forget(name)
+            drift.forget(str(design.get("key") or "voice"), lang)  # type: ignore[union-attr]
+            print(f"voice-steady recalibrate: {name}", flush=True)
+            baseline = wait_baseline(lang, design, ja)  # type: ignore[arg-type]
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
+            return
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
+            log_failure("recalibrate", exc)
+            self._json(500, {"error": SERVER_ERROR})
+            return
+        if baseline is None:
+            self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
+            return
+        self._json(200, baseline_json(baseline))
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
@@ -1229,6 +1413,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/voice/baseline":
             # Not counted as activity: it waits for the idle-time measurement it asked for.
             self._baseline()
+            return
+        if path == "/v1/voice/recalibrate":
+            self._recalibrate()
+            return
+        if path == "/v1/voice/check":
+            # Its baseline wait isn't activity either; each line it speaks is (inside _check).
+            self._check()
             return
         # Requests in flight keep a voice's baseline measurement (baselines.Calibrator) out of the way.
         with activity:
@@ -1267,15 +1458,17 @@ class Handler(BaseHTTPRequestHandler):
 
         design = payload.get("design") if isinstance(payload.get("design"), dict) else None
         delivery = payload.get("delivery") if isinstance(payload.get("delivery"), dict) else None
-        # "steady": false skips the pitch check for this request (tools/checks/voice-steady.py --raw).
+        # "steady": false skips the pitch check for this request (tools/checks/voice-steady.py --raw);
+        # "tally": false keeps a check's reply out of the live drift count (voice_watch.py).
         checked = payload.get("steady") is not False
+        tally = payload.get("tally") is not False
         try:
             check_request(lang, design)
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
         if path == "/v1/audio/stream":
-            self._stream(segments, lang, design, delivery, checked)
+            self._stream(segments, lang, design, delivery, checked, tally)
             return
 
         started = time.perf_counter()

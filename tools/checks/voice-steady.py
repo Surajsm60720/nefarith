@@ -197,7 +197,8 @@ def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = Tr
     listener would sit through mid-reply (played from the first audio, at real time, waiting
     whenever the next audio hadn't arrived). Unchecked ("steady": false), the server sends her
     first seed as it renders, as before the check."""
-    payload = {"input": text, "lang_code": "j" if lang == "ja" else "en", "design": design}
+    # "tally": false keeps the check's renders out of her live drift count (services/voice/voice_watch.py).
+    payload = {"input": text, "lang_code": "j" if lang == "ja" else "en", "design": design, "tally": False}
     if not checked:
         payload["steady"] = False
     body = json.dumps(payload).encode()
