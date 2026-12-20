@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from steady import Band, Verdict, far, judge, judge_in_reply  # noqa: E402
+from steady import JOIN_GAP_S, Band, Frames, Verdict, f0_track, far, judge, judge_in_reply  # noqa: E402
 from test_steady import RATE, piece, sentence, shifted  # noqa: E402
 from voice_watch import CHECK_LINES, DriftTally, ReplyWatch, check_lines  # noqa: E402
 
@@ -102,6 +102,36 @@ class JudgeInReplyTest(unittest.TestCase):
         verdict = judge(after, RATE, HZ, WIDE)
         self.assertTrue(verdict.ok)
         self.assertTrue(judge_in_reply(verdict, before, after, RATE, HZ, WIDE).ok)
+
+    def test_the_reply_so_far_measured_once_judges_as_its_audio_does(self) -> None:
+        first, second = sentence(1.6, HZ, 1), sentence(1.6, HZ, 2)
+        apart = sentence(1.6, shifted(HZ, 4.5), 3)
+        said = Frames.of(first, RATE).then(Frames.of(second, RATE), JOIN_GAP_S, RATE)
+        gap = np.zeros(int(RATE * JOIN_GAP_S), dtype=np.float32)
+        joined = np.concatenate([first, gap, second])
+        # Frame for frame as measuring the joined audio, but for the frames that straddle the pause.
+        a, b = said.track(), f0_track(joined, RATE)
+        self.assertLessEqual(abs(a.size - b.size), 4)
+        n = min(a.size, b.size)
+        self.assertGreater(np.mean(np.abs(a[:n] - b[:n]) < 1.0), 0.97)
+        alone = judge(apart, RATE, HZ, WIDE)
+        cached = judge_in_reply(alone, said, apart, RATE, HZ, WIDE)
+        self.assertEqual(cached.reason, "join")
+        # Where in this take the stretch that sits apart lies.
+        self.assertGreaterEqual(cached.worst_from_s, 0.0)
+        self.assertGreater(cached.worst_to_s, cached.worst_from_s)
+        self.assertLessEqual(cached.worst_to_s, apart.size / RATE + 0.05)
+
+    def test_judge_says_where_the_stretch_out_of_band_lies(self) -> None:
+        audio = piece(sentence(1.6, HZ, 1), sentence(1.6, HZ, 3), sentence(1.6, shifted(HZ, 8), 2))
+        verdict = judge(audio, RATE, HZ, WIDE)
+        self.assertFalse(verdict.ok)
+        self.assertNotEqual(verdict.reason, "piece")
+        self.assertGreater(verdict.worst_from_s, 1.5)  # not the first sentence
+        self.assertGreater(verdict.worst_to_s, 4.5)  # the last
+        whole = judge(piece(sentence(1.6, shifted(HZ, 8), 1), sentence(1.6, shifted(HZ, 8), 2)), RATE, HZ, WIDE)
+        self.assertEqual(whole.reason, "piece")
+        self.assertEqual(whole.worst_from_s, 0.0)
 
     def test_nothing_before_or_already_off_is_left_as_it_is(self) -> None:
         audio = sentence(1.6, HZ, 1)

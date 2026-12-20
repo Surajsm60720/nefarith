@@ -189,6 +189,8 @@ class Calibrator:
         self._known: dict[str, Baseline] = {}
         self._failed: dict[str, float] = {}
         self._jobs: dict[str, Job] = {}
+        # Voices to measure again (Recalibrate): the baseline they have stays in use until the new one is in.
+        self._renew: set[str] = set()
         self._stop = threading.Event()
 
     def path(self, name: str) -> Path:
@@ -199,6 +201,8 @@ class Calibrator:
         measurement failed within the back-off)."""
         with self._lock:
             if name in self._known:
+                if name in self._renew and name not in self._jobs:
+                    self._start(Job(name, lang, key, render, rate))
                 return self._known[name]
         found = read(self.path(name), key)
         with self._lock:
@@ -209,10 +213,13 @@ class Calibrator:
             if failed is not None and self.clock() - failed < self.backoff_s:
                 return None
             if name not in self._jobs:
-                job = Job(name, lang, key, render, rate)
-                self._jobs[name] = job
-                threading.Thread(target=self._run, args=(job,), name=f"calibrate {name}", daemon=True).start()
+                self._start(Job(name, lang, key, render, rate))
         return None
+
+    def _start(self, job: Job) -> None:
+        # Caller holds self._lock.
+        self._jobs[job.name] = job
+        threading.Thread(target=self._run, args=(job,), name=f"calibrate {job.name}", daemon=True).start()
 
     def wait(self, name: str, timeout_s: float) -> Baseline | None:
         """For the check tool: her baseline once measured (None on failure or timeout)."""
@@ -225,13 +232,22 @@ class Calibrator:
         with self._lock:
             return self._known.get(name)
 
-    def forget(self, name: str) -> None:
-        """Measure her again on next use (Settings' Recalibrate): her kept baseline is removed. A
-        measurement already running finishes and stands."""
+    def renew(self, name: str) -> None:
+        """Measure her again on next use (Settings' Recalibrate). The baseline she has stays in use
+        until the new one is measured, and stays if that fails, so her pitch check is never left off."""
         with self._lock:
-            self._known.pop(name, None)
+            self._renew.add(name)
             self._failed.pop(name, None)
-        self.path(name).unlink(missing_ok=True)
+
+    def renewed(self, name: str, timeout_s: float) -> tuple[Baseline | None, bool]:
+        """After `renew` and a `get` that started it: (her baseline, whether it was measured again),
+        once the new measurement ends or `timeout_s` passes."""
+        with self._lock:
+            job = self._jobs.get(name)
+        if job is not None:
+            job.done.wait(timeout_s)
+        with self._lock:
+            return self._known.get(name), name not in self._renew and name not in self._failed
 
     def failed(self, name: str) -> bool:
         with self._lock:
@@ -263,6 +279,7 @@ class Calibrator:
             with self._lock:
                 self._known[job.name] = baseline
                 self._failed.pop(job.name, None)
+                self._renew.discard(job.name)
             self.log(
                 f"voice-steady baseline: {job.name} {'ja' if job.lang == 'j' else 'en'} {baseline.hz:.0f}Hz "
                 f"band=±{baseline.band.piece_st:g}/±{baseline.band.phrase_st:g} st from {len(baseline.lines)} lines "
@@ -271,7 +288,12 @@ class Calibrator:
         except Exception as exc:  # noqa: BLE001 — a failed measurement leaves that voice unchecked, never breaks a reply
             with self._lock:
                 self._failed[job.name] = self.clock()
-            self.log(f"voice-steady baseline failed: {job.name} ({exc!r}); her pieces go unchecked, tried again in {self.backoff_s:.0f}s")
+                kept = job.name in self._known
+                self._renew.discard(job.name)
+            if kept:
+                self.log(f"voice-steady baseline failed: {job.name} ({exc!r}); her baseline before stays")
+            else:
+                self.log(f"voice-steady baseline failed: {job.name} ({exc!r}); her pieces go unchecked, tried again in {self.backoff_s:.0f}s")
         finally:
             with self._lock:
                 self._jobs.pop(job.name, None)

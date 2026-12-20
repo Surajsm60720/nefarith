@@ -33,6 +33,48 @@ HOP_S = 0.01
 QUIET_SHARE = 0.1
 
 
+@dataclass(eq=False)
+class Frames:
+    """A clip's pitch per 10 ms frame before the loudness gate (0 where unvoiced or silent), with what
+    the gate needs, so a reply's earlier pieces are measured once (`then`) rather than on every piece."""
+
+    pitch: np.ndarray  # Hz per frame, 0 where unvoiced
+    rms: np.ndarray  # per frame
+    sumsq: float  # sum of the squared samples, for the clip's RMS
+    samples: int
+
+    @staticmethod
+    def of(audio: np.ndarray, rate: int) -> "Frames":
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        pitch, rms = _frame_pitch(audio, rate)
+        return Frames(pitch, rms, float(np.sum(audio.astype(np.float64) ** 2)), int(audio.size))
+
+    def then(self, other: "Frames", gap_s: float, rate: int) -> "Frames":
+        """This clip, `gap_s` of silence, then `other`: its frames start where they would in the joined
+        audio (the few frames that would straddle the pause count as silence)."""
+        gap = int(round(gap_s * rate))
+        start = int(round((self.samples + gap) / int(rate * HOP_S)))
+        zeros = np.zeros(max(0, start - self.pitch.size))
+        return Frames(
+            np.concatenate([self.pitch, zeros.astype(np.float32), other.pitch]),
+            np.concatenate([self.rms, zeros, other.rms]),
+            self.sumsq + other.sumsq,
+            self.samples + gap + other.samples,
+        )
+
+    def track(self, gate: float | None = None) -> np.ndarray:
+        """`f0_track` of the clip: quiet frames dropped (see there for `gate`)."""
+        out = np.zeros(self.pitch.size, dtype=np.float32)
+        if out.size == 0:
+            return out
+        if gate is None:
+            loud = (self.rms > 0) & (self.rms >= QUIET_SHARE * float(np.percentile(self.rms, 95)))
+        else:
+            loud = self.rms >= gate * math.sqrt(self.sumsq / max(1, self.samples))
+        out[loud] = self.pitch[loud]
+        return out
+
+
 def f0_track(audio: np.ndarray, rate: int, gate: float | None = None) -> np.ndarray:
     """Pitch per 10 ms frame (40 ms long), in Hz; 0 where a frame is quiet or unvoiced.
 
@@ -43,22 +85,22 @@ def f0_track(audio: np.ndarray, rate: int, gate: float | None = None) -> np.ndar
     voiced frame takes the shortest lag whose overlap-normalised correlation is
     within 10% of the best, so a high voice isn't read an octave low.
     """
-    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    return Frames.of(audio, rate).track(gate)
+
+
+def _frame_pitch(audio: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray]:
+    """(pitch, rms) per frame: every frame with any sound is measured, the gate comes after."""
     frame, hop = int(rate * FRAME_S), int(rate * HOP_S)
     count = max(0, (audio.size - frame + hop - 1) // hop) if audio.size > frame else 0
     out = np.zeros(count, dtype=np.float32)
     if count == 0:
-        return out
+        return out, np.zeros(0)
     lo, hi = max(2, int(rate / F0_MAX_HZ)), int(rate / F0_MIN_HZ)
     frames = np.lib.stride_tricks.sliding_window_view(audio, frame)[::hop][:count].astype(np.float64)
     rms = np.sqrt(np.mean(frames**2, axis=1))
-    if gate is None:
-        loud = (rms > 0) & (rms >= QUIET_SHARE * float(np.percentile(rms, 95)))
-    else:
-        loud = rms >= gate * float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
-    idx = np.nonzero(loud)[0]
+    idx = np.nonzero(rms > 0)[0]
     if idx.size == 0:
-        return out
+        return out, rms
     x = frames[idx]
     x = x - x.mean(axis=1, keepdims=True)
     nfft = 1 << int(math.ceil(math.log2(2 * frame)))
@@ -78,7 +120,7 @@ def f0_track(audio: np.ndarray, rate: int, gate: float | None = None) -> np.ndar
     first = np.where(has_peak, np.argmax(peak, axis=1) + 1, best_at)
     lag = lo + first
     out[idx[voiced]] = (rate / lag[voiced]).astype(np.float32)
-    return out
+    return out, rms
 
 
 def semitones(hz: float, baseline_hz: float) -> float:
@@ -155,6 +197,8 @@ class Verdict:
     ok: bool
     reason: str  # "" when ok; else "piece", "phrase", "contrast", "join", "window", "silent" or "unjudged"
     over_st: float = 0.0  # how far past its band the failing measure lies (0 when ok)
+    worst_from_s: float = 0.0  # where the stretch that failed (else the furthest out) starts in the clip
+    worst_to_s: float = 0.0  # ... and ends; the whole clip for `piece`
 
     @property
     def miss(self) -> float:
@@ -231,14 +275,19 @@ def fold_from(track: np.ndarray, centre_hz: float = 0.0, ratio: float = 1.8) -> 
 
 def window_medians(track: np.ndarray, window_s: float = 0.6, min_frames: int = 15) -> list[float]:
     """Median pitch of each stretch of `window_s` (half-overlapping), over its voiced frames."""
+    return [hz for _, _, hz in window_spans(track, window_s, min_frames)]
+
+
+def window_spans(track: np.ndarray, window_s: float = 0.6, min_frames: int = 15) -> list[tuple[int, int, float]]:
+    """`window_medians` with each window's frames: (start, end, median Hz)."""
     size = max(1, int(round(window_s / HOP_S)))
     step = max(1, size // 2)
-    out: list[float] = []
+    out: list[tuple[int, int, float]] = []
     for start in range(0, max(1, track.size - size + step), step):
         seg = track[start : start + size]
         seg = seg[seg > 0]
         if seg.size >= min_frames:
-            out.append(float(np.median(seg)))
+            out.append((start, min(track.size, start + size), float(np.median(seg))))
     return out
 
 
@@ -303,25 +352,36 @@ def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band())
     (`phrase`) and against the rest of the piece (`contrast`), so one
     sentence that jumped register inside a longer piece is caught though the
     piece's median barely moves; any 1 s stretch (`window`)."""
-    track = fold_octaves(f0_track(audio, rate))
+    return judge_frames(Frames.of(audio, rate), rate, baseline_hz, band)
+
+
+def judge_frames(frames: Frames, rate: int, baseline_hz: float, band: Band = Band(), blame_from_s: float = 0.0) -> Verdict:
+    """`judge` of a measured clip. With `blame_from_s`, only a stretch reaching past that point can put
+    it out of band (earlier ones still count toward its median and as the rest of the clip)."""
+    track = fold_octaves(frames.track())
     voiced = track[track > 0]
     hz = float(np.median(voiced)) if voiced.size else 0.0
+    duration = frames.samples / rate
     if baseline_hz <= 0:
         return Verdict(hz, 0.0, 0.0, 0.0, int(voiced.size), True, "")
     if voiced.size < band.min_voiced:
         # Too little voice to judge. A long piece with almost nothing voiced is
         # a broken render (noise, a hum), not a short word.
-        long = audio.size / rate > 2.5
-        return Verdict(hz, semitones(hz, baseline_hz), 0.0, 0.0, int(voiced.size), not long, "silent" if long else "", FAR_ST if long else 0.0)
+        long = duration > 2.5
+        return Verdict(hz, semitones(hz, baseline_hz), 0.0, 0.0, int(voiced.size), not long, "silent" if long else "", FAR_ST if long else 0.0, 0.0, duration if long else 0.0)
     off = semitones(hz, baseline_hz)
     worst_hz, worst, reason = 0.0, 0.0, ""
+    span = (0, 0)
+    blame_from = int(round(blame_from_s / HOP_S))
 
-    def note(stretch_hz: float, st: float, why: str) -> None:
-        nonlocal worst_hz, worst, reason
+    def note(stretch_hz: float, st: float, why: str, at: tuple[int, int]) -> None:
+        nonlocal worst_hz, worst, reason, span
+        if at[1] <= blame_from:
+            why = ""
         if why and not reason:
-            worst_hz, worst, reason = stretch_hz, st, why
+            worst_hz, worst, reason, span = stretch_hz, st, why, at
         elif not reason and (not worst_hz or abs(st) > abs(worst)):
-            worst_hz, worst = stretch_hz, st
+            worst_hz, worst, span = stretch_hz, st, at
 
     for start, end, stretch_hz, count in stretches(track, band.phrase_min):
         st = semitones(stretch_hz, baseline_hz)
@@ -330,31 +390,33 @@ def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band())
         rest_hz = float(np.median(rest)) if rest.size >= band.phrase_min else 0.0
         contrast = semitones(stretch_hz, rest_hz)
         if abs(st) > band.phrase_st:
-            note(stretch_hz, st, "phrase")
+            note(stretch_hz, st, "phrase", (start, end))
         elif (
             abs(st) >= band.contrast_min_st
             and abs(contrast) > band.contrast_st
             and contrast * st > 0
             and abs(semitones(rest_hz, baseline_hz)) <= band.rest_st
         ):
-            note(stretch_hz, st, "contrast")
+            note(stretch_hz, st, "contrast", (start, end))
         else:
-            note(stretch_hz, st, "")
+            note(stretch_hz, st, "", (start, end))
     # The 1 s backstop as it always was: her louder frames only (a sentence's quiet tail falls and
     # creaks 9 st below her, no drift; a whole quiet stretch is a phrase above), and any frame past
     # an octave from the piece's median folded back (the tracker can read half pitch for a while;
     # a real jump that far is a stretch above).
-    loud = fold_from(f0_track(audio, rate, gate=0.5))
-    for w in window_medians(loud, band.window_s, band.window_min):
+    loud = fold_from(frames.track(gate=0.5))
+    for start, end, w in window_spans(loud, band.window_s, band.window_min):
         st = semitones(w, baseline_hz)
-        note(w, st, "window" if abs(st) > band.window_st else "")
+        note(w, st, "window" if abs(st) > band.window_st else "", (start, end))
+    from_s, to_s = span[0] * HOP_S, span[1] * HOP_S
     if abs(off) > band.piece_st:
         reason = "piece"
+        from_s, to_s = 0.0, duration
     over = 0.0
     if reason:
         limit = band.window_st if reason == "window" else band.phrase_st
         over = max(0.0, abs(off) - band.piece_st, abs(worst) - limit)
-    return Verdict(hz, off, worst_hz, worst, int(voiced.size), not reason, reason, round(over, 2))
+    return Verdict(hz, off, worst_hz, worst, int(voiced.size), not reason, reason, round(over, 2), round(from_s, 2), round(to_s, 2))
 
 
 @dataclass(eq=False)
@@ -387,26 +449,28 @@ def judge_join(verdict: Verdict, head_hz: float, band: Band = Band()) -> Verdict
 JOIN_GAP_S = 0.12
 
 
-def judge_in_reply(verdict: Verdict, before: np.ndarray, audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band()) -> Verdict:
-    """A later piece of a reply, judged in the reply: what she has already said of it (in band) and this
-    take, whole, as tools/checks/voice-steady.py judges a reply. Each piece alone can sit in her band
-    while one sits apart from the rest (a clause split's second half 4 st above its first, in Yuri's
-    wide band): that is the drift a listener hears. Out only because of the join: `join`, which is
-    always worth a retry (`far`)."""
-    if not verdict.ok or before.size == 0 or baseline_hz <= 0:
+def judge_in_reply(
+    verdict: Verdict, before: "Frames | np.ndarray", audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band(),
+) -> Verdict:
+    """A later piece of a reply, judged in the reply: what she has already said of it (in band; its
+    `Frames`, kept as the reply goes, or its audio) and this take, whole, as tools/checks/voice-steady.py
+    judges a reply. Each piece alone can sit in her band while one sits apart from the rest (a clause
+    split's second half 4 st above its first, in Yuri's wide band): that is the drift a listener hears.
+    Only a stretch reaching into this take counts against it (audio already sent can't be mended by
+    another take). Out only because of the join: `join`, which is always worth a retry (`far`)."""
+    if not verdict.ok or baseline_hz <= 0:
         return verdict
-    gap = np.zeros(int(rate * JOIN_GAP_S), dtype=np.float32)
-    whole = judge(np.concatenate([np.asarray(before, dtype=np.float32).reshape(-1), gap, np.asarray(audio, dtype=np.float32).reshape(-1)]), rate, baseline_hz, band)
+    said = before if isinstance(before, Frames) else Frames.of(before, rate)
+    if said.samples == 0:
+        return verdict
+    take_from_s = said.samples / rate + JOIN_GAP_S
+    whole = judge_frames(said.then(Frames.of(audio, rate), JOIN_GAP_S, rate), rate, baseline_hz, band, blame_from_s=take_from_s)
     if whole.ok:
         return verdict
-    # Whose stretch sits apart: when it is nearer what was already said than this take, another take of
-    # this piece can't mend it (that audio is out), so this take stands as judged alone.
-    said = fold_octaves(f0_track(np.asarray(before, dtype=np.float32).reshape(-1), rate))
-    said_hz = float(np.median(said[said > 0])) if np.any(said > 0) else 0.0
-    if whole.worst_hz > 0 and said_hz > 0 and verdict.hz > 0:
-        if abs(semitones(whole.worst_hz, said_hz)) < abs(semitones(whole.worst_hz, verdict.hz)):
-            return verdict
-    return Verdict(verdict.hz, verdict.off_st, whole.worst_hz, whole.worst_st, verdict.voiced, False, "join", whole.over_st)
+    return Verdict(
+        verdict.hz, verdict.off_st, whole.worst_hz, whole.worst_st, verdict.voiced, False, "join", whole.over_st,
+        round(max(0.0, whole.worst_from_s - take_from_s), 2), round(max(0.0, whole.worst_to_s - take_from_s), 2),
+    )
 
 
 UNJUDGED = Verdict(0.0, 0.0, 0.0, 0.0, 0, True, "unjudged")

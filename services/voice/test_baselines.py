@@ -149,6 +149,39 @@ class Calibrating(unittest.TestCase):
         cal.wait("nef", 5)
         self.assertEqual(calls[0], 2)
 
+    def test_recalibrating_keeps_her_baseline_until_the_new_one_is_in(self):
+        cal = self.calibrator()
+        cal.get("nef", "en", KEY, lambda line: tone(200), RATE)
+        old = cal.wait("nef", 5)
+        assert old is not None
+        cal.renew("nef")
+        self.idle = False  # the new measurement waits for a quiet server
+        self.assertIs(cal.get("nef", "en", KEY, lambda line: tone(240), RATE), old)  # still checked meanwhile
+        self.assertIs(cal.get("nef", "en", KEY, lambda line: tone(240), RATE), old)
+        self.idle = True
+        new, fresh = cal.renewed("nef", 5)
+        self.assertTrue(fresh)
+        assert new is not None
+        self.assertLess(abs(new.hz - 240), 5)
+        self.assertIs(cal.get("nef", "en", KEY, lambda line: tone(240), RATE), new)
+
+    def test_a_failed_recalibration_leaves_her_baseline_as_it_was(self):
+        cal = self.calibrator()
+        cal.get("nef", "en", KEY, lambda line: tone(200), RATE)
+        old = cal.wait("nef", 5)
+        cal.renew("nef")
+
+        def broken(line: str) -> np.ndarray:
+            raise RuntimeError("model gone")
+
+        cal.get("nef", "en", KEY, broken, RATE)
+        kept, fresh = cal.renewed("nef", 5)
+        self.assertFalse(fresh)
+        self.assertIs(kept, old)
+        self.assertIs(cal.get("nef", "en", KEY, broken, RATE), old)
+        self.assertIn("her baseline before stays", self.logs[-1])
+        self.assertTrue((self.dir / "nef.steady.json").is_file())
+
     def test_silent_lines_fail_rather_than_guess(self):
         cal = self.calibrator()
         cal.get("nef", "en", KEY, lambda line: np.zeros(RATE, dtype=np.float32), RATE)

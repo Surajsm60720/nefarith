@@ -53,7 +53,7 @@ from render_guard import (  # noqa: E402
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 from baselines import Activity, Baseline, Busy, Calibrator, file_digest  # noqa: E402
-from steady import Band, Pacing, Take, judge, judge_in_reply, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
+from steady import JOIN_GAP_S, Band, Frames, Pacing, Take, judge, judge_in_reply, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
 from voice_watch import DriftTally, ReplyWatch, check_lines  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
 from models import configure_cache, model as voice_model, reference_name  # noqa: E402
@@ -499,6 +499,15 @@ def may_retry(guard: RenderGuard) -> bool:
     return guard.clock() - guard.started <= guard.deadline_s / 2
 
 
+NOTHING_SAID = np.zeros(0, dtype=np.float32)
+
+
+def said_so_far(said: Frames | None, audio: np.ndarray, rate: int) -> Frames:
+    """What she has said of a reply, with this piece added (a short pause between, as sent)."""
+    piece = Frames.of(audio, rate)
+    return piece if said is None else said.then(piece, JOIN_GAP_S, rate)
+
+
 def retry_rule(guard: RenderGuard, pacing: Pacing):
     """pick_take's may_retry: within the reply's deadline, and worth the wait (steady.Pacing)."""
     return lambda extra_s, cost_s, far: may_retry(guard) and pacing.allows(extra_s, cost_s, far)
@@ -562,7 +571,8 @@ def clone_chunks(
     head_hz = 0.0
     # What she has said of this reply so far, while all of it was in band: each later piece is judged
     # in it too (steady.judge_in_reply), so a sentence that sits apart from the rest is rendered again.
-    said: list[np.ndarray] = []
+    # Measured once per piece (steady.Frames), not again for every piece after it.
+    said: Frames | None = None
     said_ok = True
     clone = tts.get("qwen")
     options = {} if QWEN_CLONE_TEMPERATURE is None else {"temperature": QWEN_CLONE_TEMPERATURE}
@@ -610,7 +620,7 @@ def clone_chunks(
 
             joins = index == 1 and not ends_sentence(pieces[0])
 
-            context = np.concatenate(said) if said and said_ok else np.zeros(0, dtype=np.float32)
+            context = said if said is not None and said_ok else NOTHING_SAID
 
             def measure(audio, band=baseline.band, joins=joins, context=context):
                 verdict = judge(audio, SAMPLE_RATE, baseline.hz, band)
@@ -628,8 +638,9 @@ def clone_chunks(
             report(who, lang, best, takes, baseline)
             if index == 0:
                 head_hz = best.verdict.hz
-            said.append(best.audio)
             said_ok = said_ok and best.good
+            if said_ok:
+                said = said_so_far(said, best.audio, SAMPLE_RATE)
             for chunk in sliced(best.audio, interval_s):
                 samples = edges.push(chunk)
                 if samples.size:
@@ -754,6 +765,12 @@ def irodori_reference(key: str, caption: str, target_hz: float = 0.0) -> Path:
 
 # The baseline endpoint waits this long for a voice to be measured.
 BASELINE_WAIT_S = 300.0
+# One check or recalibration at a time (a second gets 409): each holds the voice model for minutes.
+check_lock = threading.Lock()
+# Between a check's lines, a live reply goes first: the check waits up to this long for the server to be free.
+CHECK_YIELD_S = 120.0
+# What Settings shows when her baseline can't be measured (the details are in voice.log).
+BASELINE_ERROR = "Couldn't measure her usual pitch. Try again in a minute."
 # Her baseline pitch, per voice (baselines.py): measured once in the background while the server is
 # idle, never inside a reply; until then her pieces go out seeded but unchecked.
 activity = Activity()
@@ -875,7 +892,7 @@ def irodori_chunks(
     pieces = reply_pieces(text, streamed, check, FIRST_PIECE_CHARS_JA, IRODORI_PACE)
     settle = (lambda verdict: abs(verdict.hz - target) <= IRODORI_BAND_HZ) if target else (lambda verdict: True)
     # As in clone_chunks: each later piece is judged in what she has said so far (in band).
-    said: list[np.ndarray] = []
+    said: Frames | None = None
     said_ok = True
     for index, piece in enumerate(pieces):
         if index:
@@ -886,7 +903,7 @@ def irodori_chunks(
             parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in guard.watch(locked(model.generate(text=piece, seed=seed, **voice)))]
             return (np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)), False
 
-        context = np.concatenate(said) if said and said_ok else np.zeros(0, dtype=np.float32)
+        context = said if said is not None and said_ok else NOTHING_SAID
 
         def measure(audio, context=context):
             if baseline is None:
@@ -905,8 +922,9 @@ def irodori_chunks(
         )
         if baseline is not None:
             report(key, "j", best, takes, baseline)
-            said.append(best.audio)
             said_ok = said_ok and best.good
+            if said_ok:
+                said = said_so_far(said, best.audio, IRODORI_RATE)
         edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
         samples = edges.push(resample_poly(best.audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
         if samples.size:
@@ -941,7 +959,8 @@ def _stream_audio(
             watch.heard(samples)
             yield samples, "qwen"
     if tally:
-        count_reply(key, lang, watch)
+        # Judged off the reply lock, so the next reply never waits on it.
+        threading.Thread(target=count_reply, args=(key, lang, watch), name=f"drift {key}", daemon=True).start()
 
 
 # Live replies per voice that went out off her pitch, judged whole (voice_watch.py): GET /v1/voice/drift.
@@ -1340,10 +1359,14 @@ class Handler(BaseHTTPRequestHandler):
             ja = check_request(lang, design)
             baseline = wait_baseline(lang, design, ja)  # type: ignore[arg-type]
             if baseline is None:
-                self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
+                self._json(503, {"error": BASELINE_ERROR})
                 return
             rows = []
             for text in check_lines(lang, count):
+                # A live reply waiting for the model goes before the next line.
+                deadline = time.monotonic() + CHECK_YIELD_S
+                while activity.active and time.monotonic() < deadline and not self._client_gone():
+                    time.sleep(0.2)
                 if self._client_gone():
                     self.close_connection = True
                     return
@@ -1377,9 +1400,10 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _recalibrate(self) -> None:
-        """POST /v1/voice/recalibrate?lang=en|ja with {design}: forget her baseline and measure it
-        again (as on first use: in the background while idle, a minute or two), and start her live
-        drift count over. Answers her new baseline as /v1/voice/baseline does."""
+        """POST /v1/voice/recalibrate?lang=en|ja with {design}: measure her baseline again (as on first
+        use: in the background while idle, a minute or two) and start her live drift count over. The
+        baseline she had stays in use until the new one is in, and stays if it can't be measured (503).
+        Answers her new baseline as /v1/voice/baseline does."""
         parsed = self._design_body()
         if parsed is None:
             return
@@ -1390,10 +1414,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ja = check_request(lang, design)
             name = voice_name(lang, design)  # type: ignore[arg-type]
-            calibrator.forget(name)
-            drift.forget(str(design.get("key") or "voice"), lang)  # type: ignore[union-attr]
+            calibrator.renew(name)
             print(f"voice-steady recalibrate: {name}", flush=True)
-            baseline = wait_baseline(lang, design, ja)  # type: ignore[arg-type]
+            # Starts the new measurement (her baseline before is answered meanwhile), then waits for it.
+            wait_baseline(lang, design, ja)  # type: ignore[arg-type]
+            baseline, fresh = calibrator.renewed(name, BASELINE_WAIT_S)
+            if fresh:
+                drift.forget(str(design.get("key") or "voice"), lang)  # type: ignore[union-attr]
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
@@ -1401,8 +1428,8 @@ class Handler(BaseHTTPRequestHandler):
             log_failure("recalibrate", exc)
             self._json(500, {"error": SERVER_ERROR})
             return
-        if baseline is None:
-            self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
+        if baseline is None or not fresh:
+            self._json(503, {"error": BASELINE_ERROR})
             return
         self._json(200, baseline_json(baseline))
 
@@ -1414,12 +1441,16 @@ class Handler(BaseHTTPRequestHandler):
             # Not counted as activity: it waits for the idle-time measurement it asked for.
             self._baseline()
             return
-        if path == "/v1/voice/recalibrate":
-            self._recalibrate()
-            return
-        if path == "/v1/voice/check":
-            # Its baseline wait isn't activity either; each line it speaks is (inside _check).
-            self._check()
+        if path in ("/v1/voice/recalibrate", "/v1/voice/check"):
+            if not check_lock.acquire(blocking=False):
+                self._json(409, {"error": "A voice check is already running."})
+                return
+            try:
+                # Neither counts as activity while it waits for a baseline; each line a check speaks
+                # does (inside _check).
+                (self._recalibrate if path == "/v1/voice/recalibrate" else self._check)()
+            finally:
+                check_lock.release()
             return
         # Requests in flight keep a voice's baseline measurement (baselines.Calibrator) out of the way.
         with activity:
