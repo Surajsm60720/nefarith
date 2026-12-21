@@ -70,7 +70,7 @@ const DAY_OR_TIME = 'A day for an all-day event ("2026-12-17") or a day and time
 export const LIFEOS_ADD_TOOL: ToolDefinition = Object.freeze({
   name: LIFEOS_ADD_TOOL_NAME,
   description:
-    "Add an event to LifeOS (the owner's planner on their phone) when they ask for one. Call it as soon as they ask, with only what they've said (even nothing), and call it again with each answer: until the event is complete the hub answers with the one question to ask next, so ask only that. Leave out every field they didn't give: never make up a note, a reminder time, a repeat or a length. The hub then reads the event back and it waits for their yes; LifeOS adds it the next time it opens. Never say this tool's name or its fields to them.",
+    "Add an event to LifeOS (the owner's planner on their phone) when they ask for one. Never for a question about what's on (\"anything on the 23rd?\", 「23日に何かある？」): that's a read, connector_invoke lifeos upcoming. Call it as soon as they ask, with only what they've said (even nothing), and call it again with each answer: until the event is complete the hub answers with the one question to ask next, so ask only that. Leave out every field they didn't give: never make up a note, a reminder time, a repeat or a length. The hub then reads the event back and it waits for their yes; LifeOS adds it the next time it opens. Never say this tool's name or its fields to them.",
   input_schema: {
     type: "object",
     properties: {
