@@ -168,6 +168,13 @@ export function createDirectiveGate(
      * the owner may be a developer, and "The request failed because the JSON payload was invalid." is theirs.
      */
     machineryRound?: () => boolean;
+    /**
+     * A turn about a day's plans (21 Dec): every sentence waits until it ends, and one that says a day has nothing
+     * with no read behind it (`holdNothing`) waits for the end of the reply. Then it goes if it still has none
+     * behind it: the hub's pass to read that day puts it right instead.
+     */
+    nothingTurn?: () => boolean;
+    holdNothing?: (sentence: string) => boolean;
   } = {},
 ) {
   let raw = "";
@@ -215,6 +222,8 @@ export function createDirectiveGate(
   /** Where her first read-back or consent ask starts (held to the end), and those taken out at the end. */
   let heldAt: number | null = null;
   let heldDropped: string[] = [];
+  /** Where her first unbacked "nothing" (or, in a plans turn, the open sentence) starts: held to the end. */
+  let nothingAt: number | null = null;
   /** The reply hit the token cap: at the end, her words stop at the last finished sentence. */
   let cut = false;
   /**
@@ -298,6 +307,16 @@ export function createDirectiveGate(
         }
       }
     }
+    nothingAt = null;
+    if (options.holdNothing && options.nothingTurn?.()) {
+      const unbacked = (sentence: string) => !isDirective(sentence) && options.holdNothing!(sentence);
+      if (!final) nothingAt = minOf(firstSentenceWhere(clean, unbacked), dropSentencesWhere(clean, false, 0, () => false, () => true).hold);
+      else {
+        // Never the whole reply: with nothing else said, it stays.
+        const taken = removeSentencesWhere(clean, unbacked);
+        if (taken.removed.length && taken.text.trim()) clean = taken.text;
+      }
+    }
     // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
     planHoldAt = null;
     // The client ends a round's words with a newline (`closeLine`); the mood-line reader holds it, but the line is done.
@@ -356,7 +375,7 @@ export function createDirectiveGate(
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), machineHoldAt), heldAt), firstPersonHold(clean, names)));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), machineHoldAt), heldAt), nothingAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     // The end that could still become a UUID (or its "is", its "ID") waits: any companion, any connector.

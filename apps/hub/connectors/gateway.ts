@@ -101,7 +101,7 @@ export type InvokeOutcome = {
   maybe?: boolean;
   /** Changes this call ran straight away ("Ask me first" off, or an undo): what each was and what came of it. */
   ran?: RanChange[];
-  /** A read's own result (not enumerable: the hub's checks only, never shown or stored). */
+  /** A read's own result, for the hub's checks this turn only: never shown or stored (only `content` is). */
   read?: { connector: string; action: string; result: unknown };
 };
 /** One change a yes carried out (or didn't): its read-back, where it went, and what came of it. */
@@ -1296,9 +1296,9 @@ export function createConnectors(deps: {
     });
     if (cleared) notify(id);
     const values = secretValues(adapter);
-    const outcome: InvokeOutcome = { ok: true, content: wrapResult(id, action.id, result, values, action.resultCap), kind: "read" };
-    // What a read found, for the hub's own checks this turn (asked-days.ts `readCoverage`): never shown, never stored.
-    if (action.tier === "read") Object.defineProperty(outcome, "read", { value: { connector: id, action: action.id, result }, enumerable: false });
+    // What a read found rides along for the hub's own checks this turn (asked-days.ts `readCoverage`): a plain field, so
+    // a copy of the outcome keeps it; only `content` is ever shown or stored.
+    const outcome: InvokeOutcome = { ok: true, content: wrapResult(id, action.id, result, values, action.resultCap), kind: "read", ...(action.tier === "read" ? { read: { connector: id, action: action.id, result } } : {}) };
     if (action.tier === "draft" && result && typeof result === "object" && typeof (result as { clipboard?: unknown }).clipboard === "string") {
       let text = (result as { clipboard: string }).clipboard;
       for (const value of values) if (value.length >= 4) text = text.split(value).join("[hidden]");

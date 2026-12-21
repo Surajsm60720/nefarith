@@ -525,6 +525,12 @@ describe("planning before a tool call is never said (Prometheus and This Mac, 6 
     });
   }
 
+  it("keeps a line about what she hasn't looked at yet when it ends in an offer or a question", () => {
+    for (const line of ["I haven't looked at next week yet, want me to?", "I haven't checked LifeOS yet. Should I?"]) {
+      assert.equal(toolTurn("nef", [`mood calm 0.4\n${line}`, "Okay."], 1000).trim(), `${line}\nOkay.`, line);
+    }
+  });
+
   it("keeps a natural \"let me check\" before the call, and her words after it, once", () => {
     for (const size of [1, 4, 1000]) {
       assert.equal(

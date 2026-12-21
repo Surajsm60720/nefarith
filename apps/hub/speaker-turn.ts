@@ -43,6 +43,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
+import { claimsNothing } from "./connectors/asked-days.ts";
 import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, readBackTail, statesChangeDetails, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
@@ -480,6 +481,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let restatesReadBack: (sentence: string) => boolean = () => false;
     /** A connector call in this reply failed or was refused: the wide machinery patterns apply (set with her toolbox). */
     let machineryRound: () => boolean = () => false;
+    /** The owner asks about a day's plans, or she read one this reply: her sentences wait until they end (set with her toolbox). */
+    let plansTurn: () => boolean = () => false;
+    /** Her sentence says a day has nothing, and no read this reply backs it (set with her toolbox). */
+    let unbackedNothingSaid: (sentence: string) => boolean = () => false;
     const newGate = () =>
       createDirectiveGate({
         moodFor: speaker.id,
@@ -492,6 +497,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         dropHeld: (said) => hubReadsBack(said),
         dropWhich: (sentence) => readBackSentence(sentence) || readBackTail(sentence) || consentAskOnly(sentence) || restatesReadBack(sentence),
         machineryRound: () => machineryRound(),
+        // A "nothing" about a day with no read behind it waits, and goes when it still has none at the end.
+        nothingTurn: () => plansTurn(),
+        holdNothing: (sentence) => unbackedNothingSaid(sentence),
       });
     let reader = createSpeechReader();
     let gate = newGate();
@@ -523,6 +531,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let reminderCheck = false;
     /** The quiet pass asked for the connector lookup she promised: its answer is shown. */
     let lookupPass = false;
+    /** Her "nothing" about a day was checked this reply (and a pass to put it right asked for, if it needed one). */
+    let nothingChecked = false;
     /** Every memory and reminder call this reply made and what came of it, for the log: a refusal says why. */
     const toolLog: { name: string; status: ToolOutcome["status"]; why?: string }[] = [];
     /** A memory or reminder call was refused this reply: what she says after it never reports that. */
@@ -1011,6 +1021,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     restatesReadBack = (sentence) => connectorsBox.restatesReadBack(sentence);
     // Only a connector call that failed or was refused: after a successful read (an email, a CI summary) its content stays.
     machineryRound = () => connectorsBox.failed() > 0;
+    plansTurn = () => connectorsBox.plansTurn();
+    unbackedNothingSaid = (sentence) => claimsNothing(sentence) && connectorsBox.nothingNote(sentence) !== null;
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -1263,6 +1275,24 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       return sendAttempt(retry);
     };
     trace.mark("context");
+    /**
+     * 21 Dec: "Nothing on the 23rd in LifeOS." after reads of today only, and the 23rd had nine. A day said to have
+     * nothing needs a read of that day that found none and wasn't cut; else one pass reads it and puts it right. Her
+     * sentence was held back (the gate's `holdNothing`), so the correction stands in for it. Joined to any other pass
+     * the end of her turn takes, so an earlier one never shuts it out.
+     */
+    const withNothing = (other: string | { note: string; requireTool: true } | null): string | { note: string; requireTool: true } | null => {
+      if (nothingChecked || !connectorsLine) return other;
+      const nothing = connectorsBox.nothingNote(parseHandoffDirective(gate.raw()).cleanText);
+      if (!nothing) return other;
+      nothingChecked = true;
+      lookupPass = true;
+      if (!other) {
+        emitStep(reader.flush());
+        return { note: nothing, requireTool: true as const };
+      }
+      return { note: `${typeof other === "string" ? other : other.note}\n${nothing}`, requireTool: true as const };
+    };
     const sendAttempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [
@@ -1356,7 +1386,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       },
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
-      onEndTurn: () => {
+      // Her unbacked "nothing" rides on whatever pass the end of her turn takes (only one runs), or takes its own.
+      onEndTurn: () => withNothing((() => {
         // "I'll open it" with no open_view call opened nothing: one quiet pass to make the call.
         const saidSoFar = parseHandoffDirective(gate.raw()).cleanText;
         // 4 Dec: "Reminders, opening now." with no call slipped past the claim check, so asking for a screen
@@ -1386,16 +1417,6 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           lookupPass = true;
           emitStep(reader.flush());
           return { note: LIFEOS_CALL_NOTE, requireTool: true as const };
-        }
-        // 21 Dec: "Nothing on the 23rd in LifeOS." after reads of today only, and the 23rd had nine. A day said to have
-        // nothing needs a read of that day that found none and wasn't cut: else one pass that reads it and puts it right.
-        if (!lookupPass && connectorsLine) {
-          const nothing = connectorsBox.nothingNote(saidSoFar);
-          if (nothing) {
-            lookupPass = true;
-            emitStep(reader.flush());
-            return { note: nothing, requireTool: true as const };
-          }
         }
         if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && (promisesLookup(saidSoFar) || deniesConnectorAbility(saidSoFar))) {
           lookupPass = true;
@@ -1475,7 +1496,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         memoryCheck = { claim, retried: true };
         emitStep(reader.flush());
         return correctiveNote(claim);
-      },
+      })()),
       handlers: {
         onText: (delta) => {
           trace.mark("firstText");

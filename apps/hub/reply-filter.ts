@@ -669,9 +669,6 @@ const PLAN_SHAPES = [
   new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?i(?: need to| have to| should| must|'m going to| am going to)\s+${PLAN_FILLER}${LOOKUP_VERB}\b`, "i"),
   // "I'll pull the health picture.", "I'll query Prometheus."
   new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?(?:i'll|i will|let me)\s+${PLAN_FILLER}(?:pull|fetch|query)\b`, "i"),
-  // Where her lookup stands, said before she makes it (21 Dec: "I haven't actually checked LifeOS yet, so I can't say
-  // for sure." just after a reply that had read it): about her steps, never the owner's answer.
-  /^(?:(?:okay|ok|alright|right|so|well|actually|honestly),?\s+)?i\s+(?:haven't|have\s+not|didn't|did\s+not)\s+(?:actually\s+|really\s+|properly\s+|even\s+)?(?:check(?:ed)?|look(?:ed)?(?:\s+(?:at|in|into|through))?|open(?:ed)?|read|pull(?:ed)?|search(?:ed)?)\b.*\byet\b/i,
   // Her tools by name in a plan: "Let me check the system connector.", "I'll use the tool." Naming one
   // alone is an answer, not a plan ("System Analyzer shows 82 GB free.", "Connectors are off right now.").
   new RegExp(
@@ -679,6 +676,14 @@ const PLAN_SHAPES = [
     "i",
   ),
 ];
+
+/**
+ * Where her lookup stands, said before she makes it (21 Dec: "I haven't actually checked LifeOS yet, so I can't say for
+ * sure." just after a reply that had read it): about her steps, never the owner's answer. Kept when its line ends in an
+ * offer or a question ("I haven't looked at next week yet, want me to?").
+ */
+const NOT_LOOKED_YET = /^(?:(?:okay|ok|alright|right|so|well|actually|honestly),?\s+)?i\s+(?:haven't|have\s+not|didn't|did\s+not)\s+(?:actually\s+|really\s+|properly\s+|even\s+)?(?:check(?:ed)?|look(?:ed)?(?:\s+(?:at|in|into|through))?|open(?:ed)?|read|pull(?:ed)?|search(?:ed)?)\b.*\byet\b/i;
+const OFFER_OR_QUESTION = /[?？]\s*$|\bwant\s+me\b|\bshall\s+i\b|\bshould\s+i\b|\bif\s+you\s+(?:want|like)\b/i;
 
 function isPlanSentence(sentence: string): boolean {
   const head = plainHead(sentence);
@@ -712,7 +717,7 @@ export function dropPlans(text: string, final: boolean, from = 0, lastLineClosed
       if (HAS_WORDS.test(piece)) open = piece;
       break;
     }
-    if (isPlanSentence(piece)) dropped = true;
+    if (isPlanSentence(piece) || (NOT_LOOKED_YET.test(plainHead(piece)) && !OFFER_OR_QUESTION.test(line))) dropped = true;
     else kept += piece;
   }
   const holdIn = (keptLine: string) => (open == null ? null : start + keptLine.length - open.length);

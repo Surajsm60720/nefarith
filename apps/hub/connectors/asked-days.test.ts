@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { askedDays, claimsNothing, coverAskedDays, readCoverage, unbackedNothing, type Coverage } from "./asked-days.ts";
+import { askedDays, asksAboutDays, claimsNothing, coverAskedDays, readCoverage, unbackedNothing, type Coverage } from "./asked-days.ts";
 
 /**
  * The days a message asks about, filled into her reads of what's on, and her "nothing" held to a read of that day
@@ -40,6 +40,29 @@ describe("askedDays: the days a message names", () => {
     assert.deepEqual(days("3日間のイベント"), []);
   });
 
+  it("reads lists, stretches, weeks and days from now (review, 21 Dec)", () => {
+    assert.deepEqual(days("what about the 23rd and 24th?"), ["2026-12-23", "2026-12-24"]);
+    assert.deepEqual(days("on the 23rd or 24th"), ["2026-12-23", "2026-12-24"]);
+    assert.deepEqual(days("what's on Dec 23-25"), ["2026-12-23", "2026-12-24", "2026-12-25"]);
+    assert.deepEqual(days("anything in 2 days?"), ["2026-12-23"]);
+    assert.deepEqual(days("3日後は？"), ["2026-12-24"]);
+    assert.deepEqual(days("next week?"), ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]);
+    assert.deepEqual(days("来週の予定は？"), days("next week?"));
+    assert.equal(days("anything this week").length, 7);
+    assert.equal(days("今週の予定").length, 7);
+    // A day of the month gone by this month is next month's, unless the clause is about the past.
+    assert.deepEqual(days("what's on the 10th?"), ["2027-01-10"]);
+    assert.deepEqual(days("what did I have on the 10th? it was busy"), ["2026-12-10"]);
+  });
+
+  it("leaves out days in a clause about the past, and habits, when another clause asks", () => {
+    assert.deepEqual(days("yesterday was rough, what's on today?"), ["2026-12-21"]);
+    assert.deepEqual(days("I'm free on Sundays, what's on tomorrow?"), ["2026-12-22"]);
+    assert.deepEqual(days("金曜日に会議があったけど、明日は何かある？"), ["2026-12-22"]);
+    // Asked about the past alone, the past is the question.
+    assert.deepEqual(days("what was on yesterday?"), ["2026-12-20"]);
+  });
+
   it("finds no day where there's none", () => {
     for (const text of ["what's my pity?", "is the 2nd banner good?", "the 4.8 release looks big", "I may 2x it", "how was your day"]) assert.deepEqual(days(text), [], text);
   });
@@ -73,6 +96,15 @@ describe("coverAskedDays: her read made to cover their day", () => {
     assert.equal(cover("lifeos", "events", { query: "banner" }), null);
   });
 
+  it("widens a stretch she chose, never cuts it", () => {
+    assert.equal(cover("googlecalendar", "agenda", { days: 7 }, ["2026-12-21"]), null);
+    assert.deepEqual(cover("googlecalendar", "agenda", { days: 3 }, ["2026-12-25"])?.params, { from: "2026-12-21", to: "2026-12-25" });
+    assert.deepEqual(cover("lifeos", "upcoming", { days: 2 }, ["2026-12-24"])?.params, { from: "2026-12-21", to: "2026-12-24" });
+    // Too wide to take both in: hers stands, and the "nothing" check covers the rest.
+    assert.equal(cover("lifeos", "upcoming", { date: "2026-12-22" }, ["2027-01-20"]), null);
+    assert.deepEqual(cover("lifeos", "events", { from: "2026-12-25" })?.params, { from: "2026-12-23" });
+  });
+
   it("leaves everything else alone", () => {
     assert.equal(cover("lifeos", "pity", {}), null);
     assert.equal(cover("googlecalendar", "search", { query: "dune" }), null);
@@ -90,12 +122,34 @@ describe("unbackedNothing: her “nothing” held to a read of that day", () => 
   it("catches the 21 Dec replies", () => {
     const reads = [lifeos23(9), today("applecalendar"), today("googlecalendar")];
     assert.deepEqual(check("Let me check both.\nNothing on the 23rd in LifeOS.", reads), { day: "2026-12-23", connectors: ["lifeos"], found: 9 });
-    // The calendars read today only: nothing about the 23rd is from a result.
-    assert.deepEqual(check("Both calendars are empty for today, and I didn't look at the 23rd there.", [today("applecalendar"), today("googlecalendar")]), {
+    // The calendars read today only: a "nothing" about the 23rd there has no result behind it.
+    assert.deepEqual(check("The calendars have nothing on the 23rd.", [today("applecalendar"), today("googlecalendar")]), {
       day: "2026-12-23",
       connectors: ["applecalendar", "googlecalendar"],
       found: null,
     });
+    // What's true about today stands; the clause that only says she didn't look isn't a nothing.
+    assert.equal(check("Both calendars are empty for today, and I didn't look at the 23rd there.", [today("applecalendar"), today("googlecalendar")]), null);
+  });
+
+  it("leaves a right answer alone (review, 21 Dec): each clause, its own day, its own source", () => {
+    const both = (connector: string, perDay: Record<string, number>): Coverage => ({ connector, first: "2026-12-23", last: "2026-12-24", count: Object.values(perDay).reduce((a, b) => a + b, 0), perDay, cut: false });
+    const asked = ["2026-12-23", "2026-12-24"];
+    const reads = [both("lifeos", { "2026-12-23": 3, "2026-12-24": 0 }), both("googlecalendar", { "2026-12-23": 0, "2026-12-24": 0 })];
+    assert.equal(check("The 24th is clear.", reads, asked), null);
+    assert.equal(check("The 24th's clear.", reads, asked), null);
+    assert.equal(check("The 23rd is busy, but the 24th is empty.", reads, asked), null);
+    assert.equal(check("No meetings on the 23rd, just Genshin stuff.", reads, asked), null);
+    assert.equal(check("No events on the 23rd except the banner.", reads, asked), null);
+    assert.equal(check("Your calendar's empty on the 23rd, but LifeOS has four.", reads, asked), null);
+    // A wrong one still goes: the calendar's clause is fine, LifeOS's isn't.
+    assert.deepEqual(check("Your calendar's empty, and LifeOS has nothing on the 23rd either.", reads, asked), { day: "2026-12-23", connectors: ["lifeos"], found: 3 });
+  });
+
+  it("counts what repeats or still runs that day against a plain nothing, but not against “nothing new”", () => {
+    const day: Coverage = { connector: "lifeos", first: "2026-12-24", last: "2026-12-24", count: 5, perDay: { "2026-12-24": 5 }, startsPerDay: { "2026-12-24": 0 }, cut: false };
+    assert.deepEqual(check("Nothing on the 24th.", [day], ["2026-12-24"]), { day: "2026-12-24", connectors: ["lifeos"], found: 5 });
+    assert.equal(check("Nothing new on the 24th.", [day], ["2026-12-24"]), null);
   });
 
   it("lets a nothing stand on a read of that day that found none and wasn't cut", () => {
@@ -118,6 +172,13 @@ describe("unbackedNothing: her “nothing” held to a read of that day", () => 
   });
 });
 
+describe("asksAboutDays: only a question or plans fill a day in", () => {
+  it("tells a question from a remark", () => {
+    for (const text of ["anything on the 23rd?", "what's on tomorrow", "23日に何かある？", "my plans for Wednesday"]) assert.equal(asksAboutDays(text), true, text);
+    for (const text of ["I'm off on the 23rd.", "Yesterday was rough."]) assert.equal(asksAboutDays(text), false, text);
+  });
+});
+
 describe("readCoverage: what a read covered and found", () => {
   it("reads a calendar agenda, counting each day", () => {
     const agenda = { days: "Wed 23 Dec 2026", from: "2026-12-23T00:00+05:30", to: "2026-12-24T00:00+05:30", count: 1, events: [{ id: "x", title: "Movie night", when: "Wed 23 Dec 12:30–15:30", start: "2026-12-23T12:30+05:30", end: "2026-12-23T15:30+05:30" }] };
@@ -127,7 +188,9 @@ describe("readCoverage: what a read covered and found", () => {
 
   it("reads LifeOS's days, a day it doesn't list having none", () => {
     const week = { from: "2026-12-22T00:00+05:30", to: "2026-12-24T00:00+05:30", count: 9, byDay: [{ day: "Wed 23 Dec", count: 9 }] };
-    assert.deepEqual(readCoverage("lifeos", "upcoming", week, TZ)!.perDay, { "2026-12-22": 0, "2026-12-23": 9 });
+    assert.deepEqual(readCoverage("lifeos", "upcoming", week, TZ)!.startsPerDay, { "2026-12-22": 0, "2026-12-23": 9 });
+    // Windows still running count against every day it covers.
+    assert.equal(readCoverage("lifeos", "upcoming", { ...week, alreadyRunning: { "Genshin Impact": 2 } }, TZ)!.count, 11);
     assert.equal(readCoverage("lifeos", "upcoming", { ...week, leftOut: 2 }, TZ)!.cut, true);
     assert.equal(readCoverage("lifeos", "pity", week, TZ), null);
   });

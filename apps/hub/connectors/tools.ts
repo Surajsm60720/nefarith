@@ -4,7 +4,7 @@ import { carriesChange, CLOCK_SKEW_MS, confirmAnswer, declines, defers, HOLD_LIN
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
 import type { ChangeKind } from "./types.ts";
 import { ownerTimeZone } from "../reminders.ts";
-import { askedDays, coverAskedDays, readCoverage, unbackedNothing, type Coverage } from "./asked-days.ts";
+import { askedDays, asksAboutDays, coverAskedDays, readCoverage, unbackedNothing, type Coverage } from "./asked-days.ts";
 import { dayWords } from "./builtin/calendar-shared.ts";
 
 /**
@@ -344,7 +344,8 @@ export function createConnectorToolbox(args: {
   const zone = ownerTimeZone();
   let asked: string[] = [];
   try {
-    asked = args.ownerText ? askedDays(args.ownerText, clock, zone) : [];
+    // Only a question or a word about plans: "I'm off on the 23rd." asks nothing of her reads.
+    asked = args.ownerText && asksAboutDays(args.ownerText) ? askedDays(args.ownerText, clock, zone) : [];
   } catch {
     asked = [];
   }
@@ -528,6 +529,8 @@ export function createConnectorToolbox(args: {
      * covered that day, one that did was cut short, or one found events then (21 Dec). The note for one more pass that
      * reads the day and puts it right; null when what she said is backed, or isn't about a day's plans.
      */
+    /** Their message asks about a day's plans, or a read of what's on ran this reply. */
+    plansTurn: () => reads.length > 0 || asked.length > 0 || PLANS_WORDS.test(args.ownerText ?? ""),
     nothingNote(said: string): string | null {
       const aboutPlans = reads.length > 0 || PLANS_WORDS.test(args.ownerText ?? "");
       if (!aboutPlans) return null;

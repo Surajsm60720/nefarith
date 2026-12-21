@@ -670,7 +670,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
           id: "upcoming",
           tier: "read",
           description:
-            'What\'s on in LifeOS, day by day: what starts each day (grouped by game), the repeating ones, and how many windows already run through it. For a day they name ("the 23rd", "tomorrow", 「23日」) always give it: {"date": "2026-12-23"}; {"from", "to"} for a stretch; {} is today and the next six days. Params {date?, from?, to? (YYYY-MM-DD), days?: 1–14, game?}. Say it back briefly, as speech; when leftOut is there, say there are more, never that there\'s nothing.',
+            'What\'s on in LifeOS, day by day: what starts each day (grouped by game), the repeating ones, and how many windows already run through it. For a day they name ("the 23rd", "tomorrow", 「23日」) always give it: {"date": "2026-12-23"}; {"from", "to"} for a stretch; {} is today and the next six days. Params {date?, from?, to? (YYYY-MM-DD), days?: 1–14, game?}. Say it back briefly, as speech; when leftOut is there, say there are more, never that there\'s nothing. It gives no refs: to change one of these, look it up with events first (its ref is in that answer).',
           input: upcomingInput,
           readsText: true,
         },

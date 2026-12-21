@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, it } from "vitest";
 import type { AdapterContext, ConnectorAction } from "../types.ts";
+import { DAY_COUNTS, readCoverage } from "../asked-days.ts";
 import { createLifeosConnector } from "./lifeos.ts";
 import { SNAPSHOT_MAX_BYTES } from "./lifeos-folder.ts";
 import { coordinatesProblem, NO_DELETE_WORDS, NOTHING_TO_CHANGE_WORDS } from "./lifeos-intents.ts";
@@ -161,6 +162,13 @@ describe("LifeOS: reading the snapshot", () => {
     assert.deepEqual(Object.keys(day.byDay[0]!.starts), ["Honkai Star Rail", "Genshin Impact"]);
     assert.deepEqual(day.byDay[0]!.starts["Honkai Star Rail"]!.slice(0, 3), ["7.2 release", "Arbitration Trial", "Log in to claim the collab character Nova Lin"]);
     assert.equal(day.leftOut, undefined);
+    // Beside the answer, never in it: everything on that day for the hub's "nothing" check (repeats and running windows too).
+    const counts = (day as unknown as Record<symbol, { perDay: Record<string, number>; startsPerDay: Record<string, number> }>)[DAY_COUNTS]!;
+    assert.deepEqual(counts.startsPerDay, { "2026-12-23": 9 });
+    assert.ok(counts.perDay["2026-12-23"]! > 9);
+    assert.doesNotMatch(JSON.stringify(day), /perDay/);
+    const coverage = readCoverage("lifeos", "upcoming", day, "Asia/Kolkata")!;
+    assert.equal(coverage.perDay!["2026-12-23"], counts.perDay["2026-12-23"]);
     // The default week holds the 23rd too: cut from the fullest day first, never from the end.
     const week = (await read("upcoming")) as Days;
     assert.ok(JSON.stringify(week, null, 2).length <= 3600);

@@ -51,8 +51,18 @@ describe("asking about a day: LifeOS and the calendars", () => {
   const say = async (content: string) => {
     const before = rounds.length;
     const turnsBefore = endTurns.length;
-    await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
+    const shown: string[] = [];
+    await hub.runTurn({
+      thread: db.getThread(thread.id)!,
+      content,
+      source: "typed",
+      speak: false,
+      emit: (type: string, data: unknown) => {
+        if (type === "delta") shown.push((data as { text: string }).text);
+      },
+    });
     return {
+      shown: shown.join(""),
       saved: db.listMessages(thread.id).filter((message) => message.role === "assistant").at(-1)!.content,
       results: rounds.slice(before).flatMap((round) => round.results),
       endTurns: endTurns.slice(turnsBefore),
@@ -91,14 +101,18 @@ describe("asking about a day: LifeOS and the calendars", () => {
   it("a “nothing on the 23rd” a read contradicts gets one more pass that reads the day and puts it right", async () => {
     script.push({
       calls: calls("-2"),
-      words: "mood calm 0.4\nNothing on the 23rd in LifeOS.",
+      words: "mood calm 0.4\nLet me see.\nNothing on the 23rd in LifeOS.",
       thenCalls: [read("lifeos", "upcoming", { date: "2026-12-23" }, "-2b")],
     });
-    const { endTurns: checks, results } = await say("do i have anything in LifeOS and the calender apps on 23rd Dec??");
+    const { endTurns: checks, results, saved, shown } = await say("do i have anything in LifeOS and the calender apps on 23rd Dec??");
+    // Held back, never shown or kept: the pass that reads the day stands in for it.
+    assert.doesNotMatch(shown, /Nothing on the 23rd/);
+    assert.doesNotMatch(saved, /Nothing on the 23rd/);
+    assert.match(saved, /Let me see\./);
     assert.equal(checks.length, 1);
     const note = checks[0] as { note: string; requireTool: boolean };
     assert.equal(note.requireTool, true);
-    assert.match(note.note, /You said there's nothing on Wed 23 Dec, but a read in this reply found 9 on Wed 23 Dec \(2026-12-23\)/);
+    assert.match(note.note, /You said there's nothing on Wed 23 Dec, but a read in this reply found 41 on Wed 23 Dec \(2026-12-23\)/);
     assert.match(note.note, /\{"date": "2026-12-23"\}/);
     assert.match(results.at(-1)!.content, /Arbitration Trial/);
   });
@@ -111,6 +125,21 @@ describe("asking about a day: LifeOS and the calendars", () => {
     script.push({ calls: [], words: "mood calm 0.4\nNothing on the 23rd.", thenCalls: [] });
     const bare = await say("anything in LifeOS on the 23rd?");
     assert.match((bare.endTurns[0] as { note: string }).note, /no read in this reply looked at Wed 23 Dec/);
+  });
+
+  it("another pass at the end of her turn never shuts the nothing check out: both notes go together", async () => {
+    script.push({ calls: [], words: "mood calm 0.4\nNothing on the 23rd, I think. Let me check LifeOS.", thenCalls: [] });
+    const both = await say("anything in LifeOS on the 23rd?");
+    const note = (both.endTurns[0] as { note: string; requireTool: boolean }).note;
+    assert.match(note, /You made no connector call/);
+    assert.match(note, /no read in this reply looked at Wed 23 Dec/);
+  });
+
+  it("a right answer about two days stands, nothing held back", async () => {
+    script.push({ calls: [read("lifeos", "upcoming", { from: "2026-12-23", to: "2026-12-24" }, "-7")], words: "mood calm 0.4\nThe 23rd is packed with Star Rail's 7.2, but nothing new starts on the 24th.", thenCalls: [] });
+    const two = await say("what's on in LifeOS on the 23rd and 24th?");
+    assert.deepEqual(two.endTurns, [null]);
+    assert.match(two.shown, /nothing new starts on the 24th/);
   });
 
   it("“are you sure there are no events today on life's??”: today's read, whole, and no talk of what she hasn't checked", async () => {
@@ -135,6 +164,6 @@ describe("asking about a day: LifeOS and the calendars", () => {
     // Her false nothing in Japanese gets the pass too.
     script.push({ calls: [read("lifeos", "upcoming", {}, "-6")], words: "mood calm 0.4\n23日は何もないよ。", thenCalls: [] });
     const nothing = await say("23日にLifeOSで何かある？");
-    assert.match((nothing.endTurns[0] as { note: string }).note, /found 9 on Wed 23 Dec/);
+    assert.match((nothing.endTurns[0] as { note: string }).note, /found 41 on Wed 23 Dec/);
   });
 });

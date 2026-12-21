@@ -1,3 +1,4 @@
+import { DAY_COUNTS } from "../asked-days.ts";
 import { addDays, clockWords, dayOf, dayWords, localStamp, rangeWords, startOfDay } from "./calendar-shared.ts";
 import { repeatWords } from "./lifeos-intents.ts";
 import type { LifeEvent } from "./lifeos-snapshot.ts";
@@ -177,5 +178,18 @@ export function daysView(
     if (!fullest.starts[lastGame]!.length) delete fullest.starts[lastGame];
     leftOut += 1;
   }
-  return build();
+  // Everything on each day (what starts, what repeats then, windows still running), for the hub's check of a "nothing"
+  // (asked-days.ts `readCoverage`): on the result, never in the JSON she reads.
+  const perDay: Record<string, number> = {};
+  const startsPerDay: Record<string, number> = {};
+  for (const entry of days) {
+    const dayStart = startOfDay(entry.day, timeZone);
+    const dayEnd = startOfDay(addDays(entry.day, 1), timeZone);
+    startsPerDay[entry.day] = entry.count;
+    perDay[entry.day] =
+      oneOffs.filter((event) => event.startMs < dayEnd && endOf(event, timeZone) > dayStart).length + events.filter((event) => occursOn(event, entry.day, timeZone)).length;
+  }
+  const result = build();
+  Object.defineProperty(result, DAY_COUNTS, { value: { perDay, startsPerDay }, enumerable: false });
+  return result;
 }
