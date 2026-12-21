@@ -496,6 +496,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
             // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.
             actions.windowCommand(message)
+        case "voiceProblem":
+            // Her voice went wrong mid-line (voiceOutput.ts): talk.log says why, and where sound goes.
+            actions.voiceProblem(message)
         case "stageModel":
             // The stage's Show, under her mark while the Mac is busy: show her model anyway.
             if message["show"] as? Bool == true, model.stageModel.autoHidden { model.stageModel.showAnyway = true }

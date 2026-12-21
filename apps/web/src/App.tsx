@@ -96,6 +96,7 @@ import { ChatHeader } from "./Script.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 import { bootThread, isUnreachable, keepTrying } from "./retry.ts";
+import { VOICE_OUTPUT_LINE, VoiceOutput, VoiceTrouble, clipToReplay, parseAudioRoute, replayOffset, stallReason, watchClock } from "./voiceOutput.ts";
 import { createCompositionGuard, draftKeyAction } from "./composerKeys.ts";
 import { isToolStep, replyWords, thinksOnSentence } from "./stageSteps.ts";
 
@@ -391,7 +392,10 @@ export default function App() {
   const lastSentences = useRef<PacedSentence[]>([]);
   const messagesBox = useRef<HTMLElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const audioCtx = useRef<AudioContext | null>(null);
+  /** Her voice's Web Audio context, made afresh whenever it can't be trusted (voiceOutput.ts). */
+  const [voiceOutput] = useState(() => new VoiceOutput({ native: () => nativePlatform() === "macos" }));
+  /** The line playing now, started again from where it was when her sound goes wrong mid-line. */
+  const voiceTroubleHook = useRef<((why: string) => void) | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const frameRef = useRef<number | null>(null);
   /** Live clips play one reply after another; bumping the token cancels the queue. */
@@ -1237,27 +1241,64 @@ export default function App() {
     if (action === "send") event.currentTarget.form?.requestSubmit();
   }
 
-  async function unlockAudio() {
-    const Ctx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) throw new Error("This browser cannot play audio here.");
-    if (!audioCtx.current || audioCtx.current.state === "closed") audioCtx.current = new Ctx();
-    if (audioCtx.current.state === "suspended") await audioCtx.current.resume();
-    const silence = audioCtx.current.createBuffer(1, 1, audioCtx.current.sampleRate);
-    const tick = audioCtx.current.createBufferSource();
-    tick.buffer = silence;
-    tick.connect(audioCtx.current.destination);
-    tick.start(0);
-    return audioCtx.current;
+  /** Her voice's context, running (made afresh when the old one can't be trusted). First thing inside a gesture. */
+  function unlockAudio() {
+    return voiceOutput.get();
   }
 
+  /**
+   * Watch the audio clock while `sounding()`; `onTrouble` once, with why, when it stands still or
+   * stops, or when the app says her sound went wrong (`audioRoute`) while this line plays.
+   */
+  function watchVoice(ctx: AudioContext, sounding: () => boolean, onTrouble: (why: string) => void): () => void {
+    let fired = false;
+    const end = () => {
+      fired = true;
+      stop();
+      if (voiceTroubleHook.current === hook) voiceTroubleHook.current = null;
+    };
+    const fire = (why: string) => {
+      if (fired) return;
+      end();
+      onTrouble(why);
+    };
+    const hook = (why: string) => {
+      if (sounding()) fire(why);
+    };
+    const stop = watchClock(ctx, sounding, (verdict) => fire(stallReason(verdict, ctx.state)));
+    voiceTroubleHook.current = hook;
+    return end;
+  }
+
+  /** Her line played after starting it again on a fresh context: for talk.log. */
+  function voiceRecovered(why: string) {
+    console.warn(`[talk] her voice: ${why}; started again on a fresh output, and it played`);
+    postNative({ type: "voiceProblem", reason: why, outcome: "recovered" });
+  }
+
+  /** Her voice still didn't play after starting it again: she says so on stage, and the app logs why. */
+  function voiceFailed(why: string) {
+    console.warn(`[talk] her voice: ${why}; it still didn't play`);
+    postNative({ type: "voiceProblem", reason: why, outcome: "failed" });
+    voiceOutput.markStale("stalled");
+    if (voiceNoteTimer.current) clearTimeout(voiceNoteTimer.current);
+    voiceNoteTimer.current = null;
+    setVoiceNote({ text: VOICE_OUTPUT_LINE, at: stageReplyId.current });
+  }
+
+  /**
+   * Play a whole clip from `offset` seconds. Rejects with VoiceTrouble when her sound goes wrong
+   * mid-clip (the audio clock stands still): `playWhole` starts it again once.
+   */
   function playBuffer(
     ctx: AudioContext,
     buffer: AudioBuffer,
     sentences: PacedSentence[],
-    opts: { holdAfter?: boolean } = {},
+    opts: { holdAfter?: boolean; offset?: number } = {},
   ) {
     return new Promise<void>((resolve, reject) => {
       stopCurrentSpeech();
+      const offset = opts.offset ?? 0;
       const source = ctx.createBufferSource();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
@@ -1267,7 +1308,14 @@ export default function App() {
       analyser.connect(ctx.destination);
       sourceRef.current = source;
       const started = performance.now();
+      const startedAt = ctx.currentTime;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const stopWatch = watchVoice(ctx, () => sourceRef.current === source, (why) => {
+        const heard = offset + Math.max(0, ctx.currentTime - startedAt);
+        source.onended = null;
+        stopCurrentSpeech();
+        reject(new VoiceTrouble(why, heard));
+      });
       const tick = () => {
         if (sourceRef.current !== source) return;
         analyser.getByteTimeDomainData(levels);
@@ -1277,7 +1325,7 @@ export default function App() {
           sum += centered * centered;
         }
         const amp = Math.min(1, Math.sqrt(sum / levels.length) * 4);
-        const elapsed = (performance.now() - started) / 1000;
+        const elapsed = offset + (performance.now() - started) / 1000;
         showPresence({
           state: "speaking",
           emotion: emotionAt(sentences, elapsed, buffer.duration),
@@ -1287,6 +1335,7 @@ export default function App() {
         frameRef.current = requestAnimationFrame(tick);
       };
       source.onended = () => {
+        stopWatch();
         // Stopped on purpose (stopCurrentSpeech already cleared the ref): leave newer state alone.
         if (sourceRef.current !== source) {
           resolve();
@@ -1308,12 +1357,42 @@ export default function App() {
         resolve();
       };
       try {
-        source.start(0);
+        source.start(0, offset);
         tick();
       } catch (error) {
+        stopWatch();
         reject(error);
       }
     });
+  }
+
+  /**
+   * Play a whole clip (a replay, a reminder) on her voice's context; if her sound goes wrong, once
+   * more on a fresh context from where it was; if that fails too, she says so on stage.
+   */
+  async function playWhole(buffer: AudioBuffer, sentences: PacedSentence[], token: number): Promise<void> {
+    const release = voiceOutput.hold();
+    try {
+      try {
+        await playBuffer(await unlockAudio(), buffer, sentences);
+        return;
+      } catch (error) {
+        if (!(error instanceof VoiceTrouble)) throw error;
+        if (token !== speechToken.current) return;
+        voiceOutput.markStale("stalled");
+        const ctx = await unlockAudio();
+        if (token !== speechToken.current) return;
+        try {
+          await playBuffer(ctx, buffer, sentences, { offset: replayOffset(error.heard, buffer.duration) });
+          voiceRecovered(error.why);
+        } catch (again) {
+          if (!(again instanceof VoiceTrouble)) throw again;
+          if (token === speechToken.current) voiceFailed(`${error.why}; again: ${again.why}`);
+        }
+      }
+    } finally {
+      release();
+    }
   }
 
   /** Stop whatever is speaking and drop queued replies. */
@@ -1353,18 +1432,29 @@ export default function App() {
   /**
    * Play a reply's live clips in order, fetching the next while the current
    * one plays. Returns false if the hub has no live clips for this id.
+   * `from` and `retryOf`: started again at that clip on a fresh context after
+   * her sound went wrong (why), once; a second time she says so on stage.
    */
-  async function playLive(id: string, agentId: string | null, token: number): Promise<boolean> {
+  async function playLive(id: string, agentId: string | null, token: number, from = 0, retryOf: string | null = null): Promise<boolean> {
     if (token === speechToken.current) liveIds.current.add(id);
     const ctx = await unlockAudio();
     if (token !== speechToken.current) return true;
     const player = new StreamPlayer(ctx);
     playerRef.current = player;
+    const release = voiceOutput.hold();
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let played = false; // audio was scheduled
     let lit = false; // the speaker's token and state are showing
     let mood = "default";
     let frame = 0;
+    /** When each clip was scheduled to start on the audio clock, to start again from the one sounding. */
+    const starts: { index: number; at: number; text: string }[] = [];
+    /** Her sound went wrong mid-reply (watchVoice): why. */
+    const trouble: { why: string | null } = { why: null };
+    const stopWatch = watchVoice(ctx, () => player.sounding, (why) => {
+      trouble.why = why;
+      player.stop();
+    });
     // Lip sync and mood from what is actually sounding, every frame.
     const tick = () => {
       if (token !== speechToken.current) return;
@@ -1382,7 +1472,7 @@ export default function App() {
     const ending = createReplyEnd(performance.now());
     let turnWasOpen = streamingRef.current;
     try {
-      for (let index = 0; ; ) {
+      for (let index = from; ; ) {
         // While a clip is asked for and her words are all written, a watch: nothing for GIVE_UP_MS, stop waiting.
         const giveUp = new AbortController();
         const watch = window.setInterval(() => {
@@ -1394,11 +1484,13 @@ export default function App() {
         }, 500);
         let outcome: ClipOutcome;
         try {
+          const clip = index;
           outcome = await player.playClip(`/api/speech/${id}/${index}?wait=${CLIP_WAIT_MS}`, (at, meta) => {
+            starts.push({ index: clip, at, text: meta.text });
             // Switch the dialogue line and mood exactly when this clip starts sounding.
             const wait = Math.max(0, (at - ctx.currentTime) * 1000);
             window.setTimeout(() => {
-              if (token !== speechToken.current) return;
+              if (token !== speechToken.current || trouble.why) return;
               mood = meta.emotion;
               setCaption(meta.text);
               playingIdRef.current = id;
@@ -1414,6 +1506,7 @@ export default function App() {
         } finally {
           window.clearInterval(watch);
         }
+        if (trouble.why) break;
         if (token !== speechToken.current) return true;
         const step = ending.step(outcome, performance.now(), streamingRef.current);
         if (step === "stop") return true;
@@ -1428,11 +1521,34 @@ export default function App() {
         if (step === "next") index += 1;
         else await new Promise((resolve) => window.setTimeout(resolve, RETRY_MS));
       }
-      if (ending.reason !== "end") console.warn(`[talk] her voice: ${ending.reason}; listening again`);
-      await player.finished();
+      if (!trouble.why) {
+        if (ending.reason !== "end") console.warn(`[talk] her voice: ${ending.reason}; listening again`);
+        await player.finished();
+      }
     } finally {
       cancelAnimationFrame(frame);
+      stopWatch();
+      release();
     }
+    if (trouble.why && token === speechToken.current) {
+      // Her sound went wrong mid-reply: once more on a fresh context, from the clip that was sounding.
+      const resumeAt = clipToReplay(starts, ctx.currentTime, from);
+      voiceOutput.markStale("stalled");
+      const heard = starts.filter((start) => start.index < resumeAt).map((start) => start.text);
+      if (heard.length) heardClips.current.set(id, heard);
+      else heardClips.current.delete(id);
+      if (!retryOf) {
+        console.warn(`[talk] her voice: ${trouble.why}; starting it again from clip ${resumeAt}`);
+        return (await playLive(id, agentId, token, resumeAt, trouble.why)) || true;
+      }
+      voiceFailed(`${retryOf}; again: ${trouble.why}`);
+      setCaption("");
+      setSpeaking(false);
+      setSpeakingAgentId(null);
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+      return true;
+    }
+    if (retryOf && played && token === speechToken.current) voiceRecovered(retryOf);
     if (playingIdRef.current === id) playingIdRef.current = null;
     if (token === speechToken.current && played) {
       setCaption("");
@@ -1551,7 +1667,7 @@ export default function App() {
       // The owner moved on (sent, switched, or turned voice off) while this loaded.
       if (token !== speechToken.current) return;
       setStatusText("");
-      await playBuffer(ctx, buffer, sentences);
+      await playWhole(buffer, sentences, token);
       setLogsTick((tick) => tick + 1);
     } catch (error) {
       const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
@@ -1614,9 +1730,9 @@ export default function App() {
    * the browser won't allow never settles, so it gets a moment, not forever.
    */
   async function audioIfAllowed(): Promise<AudioContext | null> {
-    if (audioCtx.current?.state === "running") return audioCtx.current;
     try {
-      const ctx = await Promise.race([unlockAudio(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 400))]);
+      // A fresh context (replacing one that can't be trusted) gets its own 400 ms to start, inside this.
+      const ctx = await Promise.race([unlockAudio(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 900))]);
       return ctx?.state === "running" ? ctx : null;
     } catch {
       return null;
@@ -1702,29 +1818,53 @@ export default function App() {
           setSpeaking(true);
           if (isCastAgentId(touch.agentId)) setSpeakingAgentId(touch.agentId);
           const ctx = await audioIfAllowed();
+          /** Her sound went wrong mid-line (watchVoice): why. The audio element then tries the line once. */
+          const trouble: { why: string | null } = { why: null };
           if (ctx && token === speechToken.current) {
             const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            spoke = await playTouchClip(
-              ctx,
-              voice.url,
-              (frame) => {
-                if (token !== speechToken.current) return;
-                if (frame.amp > 0 || frame.mouth) showPresence({ state: "speaking", emotion: "default", line: "Speaking…", amp: frame.amp, mouth: frame.mouth });
-              },
-              (player) => {
-                playerRef.current = player;
-              },
-              reduced,
-            );
+            const release = voiceOutput.hold();
+            let linePlayer: StreamPlayer | null = null;
+            const stopWatch = watchVoice(ctx, () => linePlayer?.sounding === true, (why) => {
+              trouble.why = why;
+              linePlayer?.stop();
+            });
+            try {
+              const played = await playTouchClip(
+                ctx,
+                voice.url,
+                (frame) => {
+                  if (token !== speechToken.current) return;
+                  if (frame.amp > 0 || frame.mouth) showPresence({ state: "speaking", emotion: "default", line: "Speaking…", amp: frame.amp, mouth: frame.mouth });
+                },
+                (player) => {
+                  linePlayer = player;
+                  playerRef.current = player;
+                },
+                reduced,
+              );
+              spoke = played && !trouble.why;
+            } finally {
+              stopWatch();
+              release();
+            }
+            if (trouble.why) voiceOutput.markStale("stalled");
           }
           // Web Audio wouldn't start (no tap yet, or the page's sound is stuck): a plain audio element still can.
           let via = "web audio";
           if (!spoke && token === speechToken.current) {
-            via = ctx ? "audio element, after web audio didn't start" : `audio element, web audio ${audioCtx.current?.state ?? "not started"}`;
+            via = trouble.why
+              ? `audio element, after ${trouble.why}`
+              : ctx
+                ? "audio element, after web audio didn't start"
+                : `audio element, web audio ${voiceOutput.current?.state ?? "not started"}`;
             spoke = await playTouchMedia(voice.url, (handle) => {
               touchMedia.current = handle;
             });
             touchMedia.current = null;
+            if (trouble.why && token === speechToken.current) {
+              if (spoke) voiceRecovered(`${trouble.why} (her touch line, played by the audio element)`);
+              else voiceFailed(`${trouble.why} (her touch line; the audio element didn't play it either)`);
+            }
           }
           if (spoke) reportTouchResult({ clip: said.clip, outcome: "played", reason: via === "web audio" ? undefined : via, ms: ms() });
           else if (token !== speechToken.current) reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
@@ -1833,7 +1973,7 @@ export default function App() {
           if (isCastAgentId(event.agentId)) setSpeakingAgentId(event.agentId);
           setCaption(event.line);
           try {
-            await playBuffer(ctx, buffer, [{ index: 0, emotion: "default", text: event.line, charStart: 0 } as PacedSentence]);
+            await playWhole(buffer, [{ index: 0, emotion: "default", text: event.line, charStart: 0 } as PacedSentence], token);
           } finally {
             if (token === speechToken.current) {
               setCaption("");
@@ -2278,6 +2418,23 @@ export default function App() {
     postNative({ type: "ready" });
     return off;
   }, []);
+  // Her voice's context after the Mac's sound output changed or the Mac woke (the app's `audioRoute`,
+  // AudioOutputWatch.swift / VoiceRoute.swift): made afresh before the next line, and a line playing
+  // now starts again on the new output. In the Mac app, one unused for a minute is closed.
+  useEffect(() => {
+    const onRoute = (event: Event) => {
+      const reason = parseAudioRoute((event as CustomEvent).detail);
+      if (!reason) return;
+      voiceOutput.markStale(reason);
+      if (reason !== "woke") voiceTroubleHook.current?.(stallReason(reason, null));
+    };
+    window.addEventListener("nefarith:native", onRoute);
+    const retire = window.setInterval(() => voiceOutput.retireIfUnused(), 15_000);
+    return () => {
+      window.removeEventListener("nefarith:native", onRoute);
+      window.clearInterval(retire);
+    };
+  }, [voiceOutput]);
 
   /** What screen readers hear about talking: conversation mode on or off, not every turn of it. */
   const [talkSaid, setTalkSaid] = useState("");
@@ -2823,7 +2980,7 @@ export default function App() {
           onTouch={(touch) => void onStageTouch(touch)}
           onGesture={() => {
             // Inside the press: the browser lets her voice play from here on.
-            if (audioCtx.current?.state !== "running") void unlockAudio().catch(() => undefined);
+            if (voiceOutput.wantsGesture) void unlockAudio().catch(() => undefined);
           }}
           notes={
             !scriptOpen && (stageNotices.length || stageChips.length) ? (

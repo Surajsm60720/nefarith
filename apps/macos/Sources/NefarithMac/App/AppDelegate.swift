@@ -36,7 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let watch = AudioOutputWatch(model: model)
         watch.sendToPage = { [weak self] output in self?.theatre?.sendNow(json: output.json) }
         watch.onChange = { [weak self] output in self?.sendTalkOver(headphones: output.headphones) }
+        watch.onRoute = { [weak self] reason in self?.theatre?.sendNow(json: VoiceRoute.routeJSON(reason)) }
         return watch
+    }()
+    /// While the page says she's speaking: her sound really goes to the Mac's output (VoiceRoute.swift).
+    private lazy var voiceRoute: VoiceRoute = {
+        let route = VoiceRoute(model: model)
+        route.sendToPage = { [weak self] reason in self?.theatre?.sendNow(json: VoiceRoute.routeJSON(reason)) }
+        return route
     }()
     private lazy var wake = WakeListener(model: model)
     private lazy var macPresence = MacPresence(model: model)
@@ -80,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         nativeTalk.mediaWatch = mediaWatch
         mediaWatch.start()
         audioOutputWatch.start()
+        voiceRoute.start()
         startWakePhrases()
         startHubEvents()
         Task { await model.llm.detectInherited(repo: model.repo) }
@@ -310,6 +318,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// A window change a companion made from the page (the theatre forwards it).
+    /// The page's `voiceProblem`: her voice went wrong mid-line; to talk.log with where sound goes.
+    func voiceProblem(_ message: [String: Any]) {
+        voiceRoute.pageReported(message)
+    }
+
     func windowCommand(_ data: [String: Any]) {
         nativeTalk.runMacAction(data)
     }

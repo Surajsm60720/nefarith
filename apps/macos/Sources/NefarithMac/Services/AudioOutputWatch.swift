@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -26,6 +27,10 @@ final class AudioOutputWatch {
     var sendToPage: ((Output) -> Void)?
     /// Every settled change of output, whatever "Notice headphones" says (talking over her follows it).
     var onChange: ((Output) -> Void)?
+    /// Her voice's context in the page can't be trusted past this: `"output"` on every settled change,
+    /// `"wake"` when the Mac wakes. Always sent, whatever the settings (`audioRoute`, voiceOutput.ts).
+    var onRoute: ((String) -> Void)?
+    private var wakeObserver: NSObjectProtocol?
 
     /// How long a new output must stay before it counts (Bluetooth often connects twice).
     static let settleDelay: Duration = .seconds(2)
@@ -41,6 +46,21 @@ final class AudioOutputWatch {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.changed() }
+        }
+        // A device coming or going (AirPods connecting) is looked at too: the default can follow it
+        // without its own notice reaching a process that was busy or asleep.
+        var devices = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devices, DispatchQueue.main) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.changed() }
+        }
+        // After sleep: look again (a change while asleep may never have been announced), and the
+        // page makes her voice's context afresh (the 21 Dec miss: it came back playing silence).
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                NativeTalk.log("woke: her voice starts afresh (sound output: \(Self.current().map { "\($0.name) (\($0.kind.rawValue))" } ?? "unknown"))")
+                self?.onRoute?("wake")
+                self?.changed()
+            }
         }
     }
 
@@ -66,6 +86,7 @@ final class AudioOutputWatch {
             self.last = now
             NativeTalk.log("sound output: \(now.kind.rawValue)\(now.headphones ? " (headphones)" : "")")
             self.onChange?(now)
+            self.onRoute?("output")
             let prefs = self.model.prefs
             guard prefs.systemControls, !prefs.systemControlsHubOff, prefs.noticeHeadphones else { return }
             if self.model.theatreReady { self.sendToPage?(now) }

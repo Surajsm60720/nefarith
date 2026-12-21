@@ -21,6 +21,9 @@
  *                                        whether the page listens over her voice in conversation mode (bargeIn.ts)
  *   { type: "audioOutput", name, kind, headphones }  the Mac's sound moved to headphones or back (AudioOutputWatch.swift),
  *                                        only with "Notice headphones" on; kind: speakers | headphones | bluetooth | airpods | display | usb | other
+ *   { type: "audioRoute", reason }   her voice's context can't be trusted: the Mac's sound output changed (output), the Mac
+ *                                        woke (wake), or while she spoke her sound was on another output (elsewhere) or
+ *                                        the app heard none from the page (silent); always sent (voiceOutput.ts)
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -44,6 +47,8 @@
  *   { type: "cameraMode", on }           the stage's camera button: the Mac app asks the hub to start (or end)
  *                                        camera mode, which only it may start (apps/hub/camera-mode.ts)
  *   { type: "stageModel", show: true }   the stage's Show: show her model anyway while the Mac is busy
+ *   { type: "voiceProblem", reason, outcome }  her voice went wrong mid-line: started again on a fresh context
+ *                                        (recovered) or still not playing (failed); the app logs it to talk.log
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -81,6 +86,7 @@ type NativeMessage =
   | { type: "turn" }
   | { type: "cameraMode"; on: boolean }
   | { type: "stageModel"; show: true }
+  | { type: "voiceProblem"; reason: string; outcome: "recovered" | "failed" }
   | ({ type: "swipes" } & SwipeState)
   | ArrangeMessage
   | WindowMessage
