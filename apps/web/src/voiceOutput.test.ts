@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CHECK_EVERY_MS,
   ClockWatch,
@@ -6,9 +6,12 @@ import {
   RETIRE_UNUSED_MS,
   STALL_AFTER_MS,
   VOICE_OUTPUT_LINE,
+  VOICE_TAP_LINE,
   VoiceOutput,
   clipToReplay,
   contextPlan,
+  failureLine,
+  watchClock,
   parseAudioRoute,
   replayOffset,
   shouldRetire,
@@ -44,6 +47,16 @@ describe("her voice's context: use, resume or make again", () => {
     expect(contextPlan("running", "output changed")).toBe("replace");
     expect(contextPlan("running", "woke")).toBe("replace");
     expect(contextPlan("suspended", "stalled")).toBe("replace");
+  });
+
+  it("in a browser resumes an interrupted one instead (a new one there may need a tap)", () => {
+    expect(contextPlan("interrupted", null, false)).toBe("resume");
+    expect(contextPlan("suspended", "interrupted", false)).toBe("resume");
+    expect(contextPlan("running", "suspended", false)).toBe("resume");
+    expect(contextPlan("running", null, false)).toBe("use");
+    // An output change or a stall still gets a fresh one, if it will start.
+    expect(contextPlan("running", "output changed", false)).toBe("replace");
+    expect(contextPlan("running", "stalled", false)).toBe("replace");
   });
 
   it("resumes a suspended one nothing went wrong with, and uses a running one", () => {
@@ -146,6 +159,10 @@ describe("starting a line again from where it was", () => {
 describe("what the owner is told", () => {
   it("says it in plain words, from their side", () => {
     expect(VOICE_OUTPUT_LINE).toBe("I can't play my voice right now. Check your sound output.");
+    expect(failureLine({ native: true, running: false })).toBe(VOICE_OUTPUT_LINE);
+    expect(failureLine({ native: false, running: true })).toBe(VOICE_OUTPUT_LINE);
+    // A browser whose sound is waiting for a tap: ask for the tap, not to check the speakers.
+    expect(failureLine({ native: false, running: false })).toBe(VOICE_TAP_LINE);
   });
 
   it("logs why", () => {
@@ -170,6 +187,8 @@ describe("what the owner is told", () => {
 class FakeContext extends EventTarget {
   static made: FakeContext[] = [];
   static startsRunning = true;
+  /** This one comes back on resume() whatever startsRunning says (an interrupted context). */
+  resumable = false;
   state: ContextState = "suspended";
   sampleRate = 48000;
   currentTime = 0;
@@ -185,7 +204,7 @@ class FakeContext extends EventTarget {
     this.dispatchEvent(new Event("statechange"));
   }
   resume() {
-    if (FakeContext.startsRunning) this.set("running");
+    if (FakeContext.startsRunning || this.resumable) this.set("running");
     return Promise.resolve();
   }
   close() {
@@ -261,6 +280,35 @@ describe("VoiceOutput", () => {
     FakeContext.startsRunning = true;
   });
 
+  it("in a browser resumes an interrupted context rather than make one that needs a tap", async () => {
+    FakeContext.startsRunning = true;
+    const voice = output({ native: false });
+    const first = (await voice.get()) as unknown as FakeContext;
+    first.set("interrupted");
+    FakeContext.startsRunning = false;
+    first.resumable = true;
+    expect(await voice.get()).toBe(first);
+    expect(first.state).toBe("running");
+    expect(FakeContext.made).toHaveLength(1);
+    expect(voice.staleReason).toBeNull();
+    FakeContext.startsRunning = true;
+  });
+
+  it("keeps and resumes the old one when a fresh one won't start and the old one can", async () => {
+    FakeContext.startsRunning = true;
+    const voice = output({ native: false });
+    const first = (await voice.get()) as unknown as FakeContext;
+    first.set("suspended");
+    voice.markStale("output changed");
+    FakeContext.startsRunning = false;
+    first.resumable = true;
+    const kept = await voice.get();
+    expect(kept).toBe(first);
+    expect(first.state).toBe("running");
+    expect(FakeContext.made.at(-1)?.closed).toBe(true);
+    FakeContext.startsRunning = true;
+  });
+
   it("closes an unused context in the Mac app after a minute, never mid-line", async () => {
     FakeContext.startsRunning = true;
     const clock = { now: 0 };
@@ -290,5 +338,22 @@ describe("VoiceOutput", () => {
     clock.now = RETIRE_UNUSED_MS * 10;
     voice.retireIfUnused();
     expect(ctx.closed).toBe(false);
+  });
+});
+
+describe("watchClock", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("stops and reports at once when the context is closed under her", () => {
+    vi.useFakeTimers();
+    const ctx = { state: "running", currentTime: 0 } as unknown as AudioContext;
+    const verdicts: string[] = [];
+    watchClock(ctx, () => false, (verdict) => verdicts.push(verdict));
+    vi.advanceTimersByTime(CHECK_EVERY_MS * 3);
+    expect(verdicts).toEqual([]);
+    (ctx as unknown as { state: string }).state = "closed";
+    vi.advanceTimersByTime(CHECK_EVERY_MS * 10);
+    expect(verdicts).toEqual(["not running"]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

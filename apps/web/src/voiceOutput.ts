@@ -34,9 +34,16 @@ export type StaleReason =
 /** What to do with the context before playing: use it, resume it, or make one (again). */
 export type ContextPlan = "use" | "resume" | "create" | "replace";
 
-/** Pure: the context as it is, and whether something since has made it untrustworthy. */
-export function contextPlan(state: ContextState | null, stale: StaleReason | null): ContextPlan {
+/**
+ * Pure: the context as it is, and whether something since has made it untrustworthy. In a browser
+ * (`native` false) an interrupted or suspended context is resumed, not replaced: a new one there may
+ * need a tap to start, while the old one usually comes back by itself (a call, Siri, a background tab).
+ */
+export function contextPlan(state: ContextState | null, stale: StaleReason | null, native = true): ContextPlan {
   if (state === null || state === "closed") return "create";
+  if (!native && (stale === null || stale === "interrupted" || stale === "suspended")) {
+    return state === "running" && stale === null ? "use" : "resume";
+  }
   if (stale || state === "interrupted") return "replace";
   if (state === "suspended") return "resume";
   return "use";
@@ -134,6 +141,13 @@ export class VoiceTrouble extends Error {
 
 /** Said on stage, in her box, when her voice still doesn't play after starting it again. */
 export const VOICE_OUTPUT_LINE = "I can't play my voice right now. Check your sound output.";
+/** Said instead in a browser whose sound waits for a tap (it won't start a context without one). */
+export const VOICE_TAP_LINE = "Tap anywhere so I can talk again.";
+
+/** Pure: which line her box says when her voice still doesn't play. */
+export function failureLine(opts: { native: boolean; running: boolean }): string {
+  return !opts.native && !opts.running ? VOICE_TAP_LINE : VOICE_OUTPUT_LINE;
+}
 
 /** Why, for talk.log. */
 export function stallReason(verdict: ClockVerdict | StaleReason, state: ContextState | null): string {
@@ -240,13 +254,14 @@ export class VoiceOutput {
     const Ctx = this.ctor();
     if (!Ctx) throw new Error("This browser cannot play audio here.");
     this.lastUsed = this.now();
-    const plan = contextPlan((this.ctx?.state as ContextState | undefined) ?? null, this.stale);
+    const plan = contextPlan((this.ctx?.state as ContextState | undefined) ?? null, this.stale, this.native());
     if (plan === "use") return this.ctx!;
     if (plan === "resume") {
       const ctx = this.ctx!;
       const resumed = ctx.resume();
       this.tick(ctx);
       await resumed;
+      if (ctx.state === "running") this.stale = null;
       return ctx;
     }
     // A replacement already on its way (two lines asked at once): the same one.
@@ -269,16 +284,23 @@ export class VoiceOutput {
 
   private replacing: Promise<AudioContext> | null = null;
 
-  /** The fresh one must start. A browser that wants a tap first keeps the old one meanwhile. */
+  /**
+   * The fresh one must start. If it doesn't (a browser that wants a tap), the old one is kept: as it
+   * is if it's running, else resumed if it comes back; still stale, so the next tap replaces it.
+   */
   private async replace(old: AudioContext, fresh: AudioContext): Promise<AudioContext> {
     const started = fresh.state === "running" || (await this.startsWithin(fresh, START_WAIT_MS));
-    if (started || old.state !== "running") {
+    if (started) {
       this.ctx = fresh;
       this.stale = null;
       this.close(old);
       return fresh;
     }
     this.close(fresh);
+    if (old.state !== "running" && old.state !== "closed") {
+      void old.resume().catch(() => undefined);
+      await this.startsWithin(old, START_WAIT_MS);
+    }
     return old;
   }
 
@@ -339,6 +361,13 @@ export function watchClock(ctx: AudioContext, sounding: () => boolean, onTrouble
   let done = false;
   const timer = setInterval(() => {
     if (done) return;
+    // Closed under her: nothing more can play on it, and its clock will never move again.
+    if (ctx.state === "closed") {
+      done = true;
+      clearInterval(timer);
+      onTrouble("not running");
+      return;
+    }
     const verdict = watch.step({ state: ctx.state as ContextState, ctxTime: ctx.currentTime, wallMs: performance.now(), sounding: sounding() });
     if (verdict === "ok") return;
     done = true;

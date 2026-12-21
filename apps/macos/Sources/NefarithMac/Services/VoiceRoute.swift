@@ -22,12 +22,19 @@ final class VoiceRoute {
     struct OwnOutput: Equatable, Sendable {
         var running: Bool
         var devices: [AudioObjectID]
+        /// A WebKit helper (her voice in the page plays from there), not the app itself.
+        var helper: Bool = true
     }
 
-    /// Pure: from the Mac's default output and Nefarith's own processes' output.
-    nonisolated static func verdict(defaultOutput: AudioObjectID?, own: [OwnOutput]) -> Verdict {
-        let running = own.filter(\.running)
-        if running.isEmpty { return .silent }
+    /// Pure: from the Mac's default output and Nefarith's own processes' output. `own` nil: Core Audio
+    /// couldn't be read (or which helpers are ours couldn't be told), which is never trouble. Silent
+    /// only when one of our helpers is seen and none of them runs output; judged on the helpers when
+    /// any run (her page voice is theirs), so a stuck helper isn't hidden by the app's own sound.
+    nonisolated static func verdict(defaultOutput: AudioObjectID?, own: [OwnOutput]?) -> Verdict {
+        guard let own else { return .fine }
+        let helpers = own.filter(\.helper)
+        let running = helpers.filter(\.running)
+        if running.isEmpty { return helpers.isEmpty || own.contains(where: \.running) ? .fine : .silent }
         guard let defaultOutput else { return .fine }
         var devices: [AudioObjectID] = []
         for device in running.flatMap(\.devices) where !devices.contains(device) { devices.append(device) }
@@ -126,7 +133,8 @@ final class VoiceRoute {
     }
 
     private static func ownDescription() -> String {
-        let own = ownOutputs().filter(\.running)
+        guard let all = ownOutputs() else { return "unknown" }
+        let own = all.filter(\.running)
         if own.isEmpty { return "nothing running" }
         let devices = own.flatMap(\.devices)
         return devices.isEmpty ? "an output Core Audio didn't name" : names(devices)
@@ -136,20 +144,26 @@ final class VoiceRoute {
         devices.map { AudioOutputWatch.deviceName($0).map(AudioOutputWatch.cleanName) ?? "device \($0)" }.joined(separator: ", ")
     }
 
-    /// Nefarith's own processes with Core Audio objects (macOS 14.2+): the app and the WebKit helpers it's responsible for.
-    static func ownOutputs() -> [OwnOutput] {
+    /// Nefarith's own processes with Core Audio objects (macOS 14.2+): the app and the WebKit helpers
+    /// it's responsible for. Nil when that can't be told: a read failed, or the responsible-process
+    /// lookup isn't there (then no helper would look like ours).
+    static func ownOutputs() -> [OwnOutput]? {
+        guard AudioSources.canFindResponsible else { return nil }
         let me = getpid()
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
-            guard let pid: pid_t = value(id, kAudioProcessPropertyPID), pid > 0, pid == me || AudioSources.responsible(for: pid) == me else { return nil }
-            let running: UInt32 = value(id, kAudioProcessPropertyIsRunningOutput) ?? 0
-            return OwnOutput(running: running != 0, devices: running != 0 ? devices(id) : [])
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return nil }
+        var own: [OwnOutput] = []
+        for id in ids {
+            guard let pid: pid_t = value(id, kAudioProcessPropertyPID) else { return nil }
+            guard pid > 0, pid == me || AudioSources.responsible(for: pid) == me else { continue }
+            guard let running: UInt32 = value(id, kAudioProcessPropertyIsRunningOutput) else { return nil }
+            own.append(OwnOutput(running: running != 0, devices: running != 0 ? devices(id) : [], helper: pid != me))
         }
+        return own
     }
 
     private static func devices(_ process: AudioObjectID) -> [AudioObjectID] {

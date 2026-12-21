@@ -96,7 +96,7 @@ import { ChatHeader } from "./Script.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 import { bootThread, isUnreachable, keepTrying } from "./retry.ts";
-import { VOICE_OUTPUT_LINE, VoiceOutput, VoiceTrouble, clipToReplay, parseAudioRoute, replayOffset, stallReason, watchClock } from "./voiceOutput.ts";
+import { VoiceOutput, failureLine, VoiceTrouble, clipToReplay, parseAudioRoute, replayOffset, stallReason, watchClock } from "./voiceOutput.ts";
 import { createCompositionGuard, draftKeyAction } from "./composerKeys.ts";
 import { isToolStep, replyWords, thinksOnSentence } from "./stageSteps.ts";
 
@@ -1283,7 +1283,13 @@ export default function App() {
     voiceOutput.markStale("stalled");
     if (voiceNoteTimer.current) clearTimeout(voiceNoteTimer.current);
     voiceNoteTimer.current = null;
-    setVoiceNote({ text: VOICE_OUTPUT_LINE, at: stageReplyId.current });
+    const native = nativePlatform() === "macos";
+    const text = failureLine({ native, running: voiceOutput.current?.state === "running" });
+    setVoiceNote({ text, at: stageReplyId.current });
+    // A browser that wants a tap: the next one starts her sound afresh, and the note goes.
+    if (!native) onNextGesture(() => setVoiceNote((note) => (note?.text === text ? null : note)));
+    // Nothing is sounding now: the stage rests rather than stay on "speaking".
+    if (presenceMode.current === "speaking") showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
   }
 
   /**
@@ -2426,7 +2432,9 @@ export default function App() {
       const reason = parseAudioRoute((event as CustomEvent).detail);
       if (!reason) return;
       voiceOutput.markStale(reason);
-      if (reason !== "woke") voiceTroubleHook.current?.(stallReason(reason, null));
+      // A line playing now starts again only when the app found her sound on the wrong output or
+      // none; after a plain output change WebKit usually follows, and the clock watch catches it if not.
+      if (reason === "elsewhere" || reason === "silent") voiceTroubleHook.current?.(stallReason(reason, null));
     };
     window.addEventListener("nefarith:native", onRoute);
     const retire = window.setInterval(() => voiceOutput.retireIfUnused(), 15_000);

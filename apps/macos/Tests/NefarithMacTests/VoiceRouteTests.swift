@@ -20,10 +20,23 @@ import Testing
         #expect(VoiceRoute.routeReason(.elsewhere([speakers])) == "elsewhere")
     }
 
-    @Test func silentWhenNothingOfHersRuns() {
-        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: []) == .silent)
+    @Test func silentOnlyWhenHerHelperIsSeenAndNotRunning() {
         #expect(VoiceRoute.verdict(defaultOutput: airpods, own: [.init(running: false, devices: [])]) == .silent)
         #expect(VoiceRoute.routeReason(.silent) == "silent")
+        // No helper of ours seen (only the app), or the app itself playing: not enough to call it silent.
+        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: []) == .fine)
+        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: [.init(running: false, devices: [], helper: false)]) == .fine)
+        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: [.init(running: false, devices: []), .init(running: true, devices: [airpods], helper: false)]) == .fine)
+    }
+
+    @Test func unknownIsNeverTrouble() {
+        // Core Audio couldn't be read, or which helpers are ours couldn't be told.
+        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: nil) == .fine)
+    }
+
+    @Test func aStuckHelperIsntHiddenByTheAppsOwnSound() {
+        let own = [VoiceRoute.OwnOutput(running: true, devices: [speakers]), VoiceRoute.OwnOutput(running: true, devices: [airpods], helper: false)]
+        #expect(VoiceRoute.verdict(defaultOutput: airpods, own: own) == .elsewhere([speakers]))
     }
 
     @Test func noJudgementWithoutAnswers() {

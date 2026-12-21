@@ -128,6 +128,9 @@ enum AudioSources {
         return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
     }()
 
+    /// Whether helpers can be told apart by the app they work for (`responsible(for:)` falls back to the pid itself).
+    static var canFindResponsible: Bool { responsibleFunction != nil }
+
     static func responsible(for pid: pid_t) -> pid_t {
         guard let function = responsibleFunction else { return pid }
         let owner = function(pid)
