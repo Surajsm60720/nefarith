@@ -294,10 +294,26 @@ export function readCoverage(connector: string, action: string, result: unknown,
   return { connector, first, last, count, cut, ...(Object.keys(perDay).length ? { perDay } : {}) };
 }
 
-/** "Nothing on the 23rd", "Both calendars are empty", 「23日は何もないよ」: a sentence that says a day has nothing. */
-const NOTHING = /\b(?:nothing|no\s+(?:events?|plans?|entries|appointments?)|not\s+a\s+thing|(?:is|are|looks?|was|were)\s+(?:completely\s+|totally\s+|all\s+)?(?:empty|clear|blank)|(?:don't|do\s+not|didn't)\s+have\s+anything|(?:isn't|is\s+not|wasn't)\s+anything|(?:aren't|are\s+not|weren't)\s+any)\b|何も(?:ない|無い|ありません|入って(?:い)?ない)|予定(?:は|も)?(?:ない|無い|ありません|なし)|イベント(?:は|も)?(?:ない|無い|ありません)|空(?:い|っぽ)/i;
-/** "nothing else", "nothing but…", "nothing wrong": not a claim that a day is empty. */
-const NOT_NOTHING = /\bnothing\s+(?:else|but|except|besides|other\s+than|beyond|much|major|big|wrong|to\s+worry|new\s+(?:except|besides|but))\b|\bnothing\s+\w+\s+(?:except|but|besides)\b/i;
+/**
+ * "Nothing on the 23rd", "Both calendars are empty", "You've got nothing planned", 「23日は何もないよ」: a sentence that
+ * says a day has nothing. Only "nothing" about what's on, never "nothing was added" (a live run, 21 Dec: that sent her
+ * back to read today again).
+ */
+const NOTHING = new RegExp(
+  [
+    String.raw`\bnothing(?:'s|\s+is)?\s+(?:at\s+all\s+)?(?:on|in|for|planned|scheduled|booked|happening|going\s+on|coming\s+up|at\s+all|there|today|tomorrow|tonight|that\s+day|then|new|starts?|starting|listed|showing|special)\b`,
+    String.raw`\b(?:there's|there\s+is|you\s+have|you've\s+got|you\s+got|i\s+see|i\s+found|it\s+has|it\s+shows?|lifeos\s+has|(?:it|they|both)\s+(?:has|have|show|shows))\s+nothing\b`,
+    String.raw`\bno\s+(?:events?|plans?|entries|appointments?|meetings?)\b`,
+    String.raw`\bnot\s+a\s+thing\b`,
+    String.raw`(?:\b(?:is|are|looks?|was|were)|'s|'re)\s+(?:completely\s+|totally\s+|all\s+)?(?:empty|clear|blank)\b`,
+    String.raw`\b(?:don't|do\s+not|didn't)\s+have\s+anything\b`,
+    String.raw`\b(?:isn't|is\s+not|wasn't|aren't|are\s+not|weren't)\s+(?:anything|any\s+(?:events?|plans?))\b`,
+    String.raw`何も(?:ない|無い|ありません|入って(?:い)?ない)|予定(?:は|も)?(?:ない|無い|ありません|なし)|イベント(?:は|も)?(?:ない|無い|ありません)|空(?:い|っぽ)`,
+  ].join("|"),
+  "i",
+);
+/** "nothing else", "nothing but…", "isn't anything wrong": not a claim that a day is empty. */
+const NOT_NOTHING = /\bnothing\s+(?:else|but|except|besides|other\s+than|beyond|much|major|big|wrong|to\s+(?:worry|it|do\s+with)|new\s+(?:except|besides|but))\b|\bnothing\s+\w+\s+(?:except|but|besides)\b/i;
 
 export function claimsNothing(sentence: string): boolean {
   const text = sentence.replace(/[’‘]/g, "'");

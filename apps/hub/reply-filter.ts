@@ -1141,6 +1141,8 @@ const HUB_STEPS =
   /\bthe\s+hub\s+(?:will|would|'ll|is\s+going\s+to|reads?|asks?|needs?|wants?|handles?|checks?|confirms?|sends?|runs?|holds?|keeps?)\b|\b(?:read|reads|reading)\s+(?:it|this|that|them)\s+back\s+(?:to\s+you\s+)?for\s+your\s+(?:yes|ok|okay|go[- ]ahead)\b|\bcall(?:ing|ed)?\s+it\s+in\b/i;
 /** A tool or action named the hub's way (add_event, connector_confirm): only names the hub knows, never any snake_case ("get_user" is code). */
 const TOOL_NAMED = new RegExp(String.raw`\b(?:${CALL_NAMES.join("|")}|add_event|edit_event)\b`, "i");
+/** Her own call, said to have been the wrong one: "I called the wrong thing", "I used the wrong tool". */
+const WRONG_CALL = /\bi\s+(?:just\s+)?(?:called|used|ran|tried|picked|hit)\s+the\s+wrong\s+(?:thing|tool|one|action|function|call|connector)\b/i;
 /** The same in Japanese: a word for the machinery beside a retry or a failure, or what the context says. */
 const JP_MACHINE = /スキーマ|パラメー?タ|フィールド|引数|キー名|JSON|ツール|関数|API|形式|フォーマット|呼び出し/;
 const JP_TROUBLE = /再試行|リトライ|もう一度|やり直|試し直|失敗|拒否|弾かれ|通らなかった|合わなかった|間違|正しい/;
@@ -1161,6 +1163,8 @@ export function isMachineryTalk(sentence: string, broad = true): boolean {
   if ((HUB_STEPS.test(text) || /\bso\s+i'm\s+calling\s+it\b/i.test(text)) && HUB_WORDS.test(text)) return true;
   if (!broad) return false;
   if (MACHINE_TALK.test(text)) return true;
+  // 21 Dec, a live run: "I called the wrong thing there, and nothing was added." after a refused call.
+  if (WRONG_CALL.test(text)) return true;
   // The owner in the third person, about the change and her steps with it (never "The owner just said they took pills.").
   if (OWNER_THIRD.test(text) && HUB_ANCHOR.test(text)) return true;
   return JP_MACHINE.test(text) && JP_TROUBLE.test(text);

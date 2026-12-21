@@ -106,6 +106,11 @@ describe("unbackedNothing: her “nothing” held to a read of that day", () => 
     assert.equal(check("Nothing else on the 23rd.", [lifeos23(9)]), null);
   });
 
+  it("reads only a nothing about what's on (a live run, 21 Dec: “nothing was added” sent her back to read again)", () => {
+    for (const said of ["I called the wrong thing there, and nothing was added.", "Nothing changed.", "Don't worry, nothing's wrong.", "There's nothing to it."]) assert.equal(claimsNothing(said), false, said);
+    for (const said of ["Nothing on the 23rd.", "You've got nothing planned today.", "Your calendar's empty then.", "There are no events on Wednesday.", "Nothing's on in LifeOS."]) assert.equal(claimsNothing(said), true, said);
+  });
+
   it("reads Japanese nothings too", () => {
     assert.ok(claimsNothing("23日は何もないよ。"));
     assert.ok(claimsNothing("予定はありません。"));

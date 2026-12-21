@@ -678,6 +678,8 @@ describe("her machinery is never said (16 Dec, a real-model run)", () => {
     // The second run (16 Dec, after the fixes).
     "I'm calling it in now, the hub will read it back for your yes.",
     "The hub will ask you to confirm it.",
+    // 21 Dec, a live run, after a refused call.
+    "I called the wrong thing there, and nothing was added.",
     "ハブが読み上げるから、はいって言ってね。",
   ];
   for (const sentence of dropped) it(`drops: ${sentence}`, () => assert.equal(isMachineryTalk(sentence), true));
