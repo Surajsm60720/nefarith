@@ -97,8 +97,9 @@ describe("LifeOS: reading the snapshot", () => {
     const day = (await read("events", { from: "2026-12-09", to: "2026-12-09" })) as { events: { title: string; when: string }[] };
     assert.deepEqual(day.events.map((event) => event.title).sort(), ["Dailies", "Dinner with Asha", "Ley Line Overflow"]);
     assert.equal(day.events.find((event) => event.title === "Dinner with Asha")!.when, "Wed 9 Dec 19:30–21:30");
-    const genshin = (await read("events", { game: "genshin" })) as { events: { title: string }[] };
-    assert.deepEqual(genshin.events.map((event) => event.title), ["Ley Line Overflow", "Weekly boss"]);
+    // What starts in the stretch comes first; a window that started before it follows, marked as already running.
+    const genshin = (await read("events", { game: "genshin" })) as { events: { title: string; alreadyRunning?: boolean }[] };
+    assert.deepEqual(genshin.events.map((event) => [event.title, event.alreadyRunning ?? false]), [["Weekly boss", false], ["Ley Line Overflow", true]]);
     const word = (await read("events", { query: "frieren" })) as { events: { ref: string; subCategory: string }[]; refNote: string };
     assert.deepEqual(word.events.map((event) => [event.ref, event.subCategory]), [["333333", "Anime"]]);
     assert.match(word.refNote, /Never say, spell out or list them/);
@@ -117,13 +118,64 @@ describe("LifeOS: reading the snapshot", () => {
     assert.deepEqual(ongoing.byGame, { "Genshin Impact": 1, "Honkai Star Rail": 1 });
   });
 
-  it("gives what starts in the next days, and the repeating ones apart", async () => {
-    const week = (await read("upcoming")) as { events: { title: string }[]; repeating: { title: string; repeats: string }[] };
-    assert.deepEqual(week.events.map((event) => event.title), ["Weekly boss", "Dinner with Asha", "Frieren season 2"]);
-    assert.deepEqual(week.repeating.map((event) => [event.title, event.repeats]), [["Dailies", "every day"]]);
-    const two = (await read("upcoming", { days: 14 })) as { events: { title: string }[] };
-    assert.ok(two.events.some((event) => event.title === "Version 6.3"));
+  it("gives what starts in the next days, day by day and grouped by game, and the repeating ones apart", async () => {
+    type Week = { days: string; count: number; byDay: { day: string; count: number; starts: Record<string, string[]> }[]; nothingStarts: string[]; repeating: Record<string, string[]>; alreadyRunning: Record<string, number> };
+    const week = (await read("upcoming")) as Week;
+    assert.equal(week.days, "Tue 8 Dec – Mon 14 Dec 2026");
+    assert.equal(week.count, 3);
+    // Earlier today counts too: the stretch is whole days on their clock.
+    assert.deepEqual(week.byDay, [
+      { day: "Tue 8 Dec", count: 1, starts: { "Genshin Impact": ["Weekly boss, at 16:00"] } },
+      { day: "Wed 9 Dec", count: 1, starts: { Plans: ["Dinner with Asha, at 19:30, at Cafe Blue"] } },
+      { day: "Sat 12 Dec", count: 1, starts: { Anime: ["Frieren season 2, at 21:00"] } },
+    ]);
+    assert.deepEqual(week.nothingStarts, ["Thu 10 Dec", "Fri 11 Dec", "Sun 13 Dec", "Mon 14 Dec"]);
+    assert.deepEqual(week.repeating, { "Honkai Star Rail": ["Dailies (every day)"] });
+    assert.deepEqual(week.alreadyRunning, { "Genshin Impact": 1 });
+    const two = (await read("upcoming", { days: 14 })) as Week;
+    assert.ok(two.byDay.some((day) => day.starts["Wuthering Waves"]?.includes("Version 6.3, at 08:00")));
     assert.equal(spec("upcoming").input.safeParse({ days: 15 }).success, false);
+  });
+
+  it("reads one day she names, as a date, a word or in Japanese, and refuses what isn't a day", async () => {
+    type Day = { days: string; count: number; byDay: { day: string; starts: Record<string, string[]>; repeating?: Record<string, string[]> }[]; listNote: string };
+    const wed = (await read("upcoming", { date: "2026-12-09" })) as Day;
+    assert.equal(wed.days, "Wed 9 Dec 2026");
+    assert.deepEqual(wed.byDay, [{ day: "Wed 9 Dec", count: 1, starts: { Plans: ["Dinner with Asha, at 19:30, at Cafe Blue"] }, repeating: { "Honkai Star Rail": ["Dailies"] } }]);
+    assert.match(wed.listNote, /briefly/);
+    for (const said of ["tomorrow", "9th Dec", "12月9日", "明日"]) assert.equal(((await read("upcoming", { date: said })) as Day).days, "Wed 9 Dec 2026", said);
+    // Her guessed names for the fields work too.
+    assert.equal(((await read("upcoming", { day: "2026-12-12" })) as Day).byDay[0]!.day, "Sat 12 Dec");
+    assert.equal(((await read("upcoming", { start: "2026-12-09", end: "2026-12-12" })) as Day).days, "Wed 9 Dec – Sat 12 Dec 2026");
+    await refused(read("upcoming", { date: "someday" }), /isn't a day LifeOS can read/);
+    await refused(read("upcoming", { from: "2026-12-09", to: "2026-12-30" }), /14 days or fewer/);
+  });
+
+  it("lists a busy day whole, grouped by game, and says exactly how many a crowded one left out (21 Dec)", async () => {
+    // The real snapshot's shape, made-up titles: nine starting on Wed 23 Dec, eighteen the day before.
+    writeFileSync(join(folder, "snapshot.json"), readFileSync(join(import.meta.dirname, "fixtures", "lifeos-busy-days.json"), "utf8"));
+    clock = Date.parse("2026-12-21T06:13:12Z");
+    type Days = { count: number; byDay: { day: string; count: number; notListed?: number; starts: Record<string, string[]> }[]; leftOut?: number; leftOutNote?: string; alreadyRunning: Record<string, number> };
+    const day = (await read("upcoming", { date: "2026-12-23" })) as Days;
+    assert.equal(day.count, 9);
+    assert.deepEqual(Object.keys(day.byDay[0]!.starts), ["Honkai Star Rail", "Genshin Impact"]);
+    assert.deepEqual(day.byDay[0]!.starts["Honkai Star Rail"]!.slice(0, 3), ["7.2 release", "Arbitration Trial", "Log in to claim the collab character Nova Lin"]);
+    assert.equal(day.leftOut, undefined);
+    // The default week holds the 23rd too: cut from the fullest day first, never from the end.
+    const week = (await read("upcoming")) as Days;
+    assert.ok(JSON.stringify(week, null, 2).length <= 3600);
+    assert.deepEqual(week.byDay.map((entry) => [entry.day, entry.count]), [["Mon 21 Dec", 3], ["Tue 22 Dec", 18], ["Wed 23 Dec", 9]]);
+    assert.ok(week.byDay[2]!.starts["Honkai Star Rail"]!.includes("7.2 release"));
+    // One very crowded day: what's listed and what's counted as left out add up.
+    snapshotWith((raw) => {
+      raw.events = Array.from({ length: 120 }, (_, at) => ({ id: `e${at}`, title: `Banner number ${at} with a longer title`, category: "game", subCategory: "Wuthering Waves", eventType: "bannerWindow", start: "2026-12-23T03:00:00Z", isAllDay: false, durationSeconds: 3600 }));
+    });
+    const crowded = (await read("upcoming", { date: "2026-12-23" })) as Days;
+    assert.ok(JSON.stringify(crowded, null, 2).length <= 3600);
+    const listed = crowded.byDay[0]!.starts["Wuthering Waves"]!.length;
+    assert.equal(listed + crowded.leftOut!, 120);
+    assert.equal(crowded.byDay[0]!.notListed, crowded.leftOut);
+    assert.match(crowded.leftOutNote!, new RegExp(`^${crowded.leftOut} of the 120 starting then didn't fit here.*never that there's nothing`));
   });
 
   it("gives the notification rules", async () => {

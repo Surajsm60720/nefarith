@@ -4,7 +4,9 @@ import { basename, join } from "node:path";
 import { z } from "zod";
 import { ownerTimeZone } from "../../reminders.ts";
 import type { AdapterContext, ChangeTarget, CheckResult, ConnectorAdapter, ConnectorSync, ContextNote, SyncReceipt, Undo } from "../types.ts";
+import { dayParam } from "../asked-days.ts";
 import { addDays, clockWords, dayOf, dayWords, isDay, startOfDay } from "./calendar-shared.ts";
+import { daysView, MAX_UPCOMING_DAYS } from "./lifeos-days.ts";
 import { ago } from "./http.ts";
 import {
   addEventInput,
@@ -72,7 +74,33 @@ const eventsInput = z.preprocess(oneDay, z
     game: z.string().trim().min(1).max(60).optional(),
   })
   .strict());
-const upcomingInput = z.object({ days: z.coerce.number().int().min(1).max(14).optional(), game: z.string().trim().min(1).max(60).optional() }).strict();
+/** The names she guesses for upcoming's days, read as the real ones (as the calendars' agenda does). */
+const UPCOMING_ALIASES: Record<string, "date" | "from" | "to"> = { day: "date", on: "date", start: "from", startDate: "from", start_date: "from", end: "to", endDate: "to", end_date: "to", until: "to" };
+const upcomingAliases = (raw: unknown): unknown => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const real = UPCOMING_ALIASES[key];
+    if (real && !(real in raw) && !(real in out)) out[real] = value;
+    else out[key] = value;
+  }
+  return out;
+};
+const dayText = z.string().trim().min(1).max(40);
+const upcomingInput = z.preprocess(
+  upcomingAliases,
+  z
+    .object({
+      days: z.coerce.number().int().min(1).max(MAX_UPCOMING_DAYS).optional(),
+      game: z.string().trim().min(1).max(60).optional(),
+      date: dayText.optional(),
+      from: dayText.optional(),
+      to: dayText.optional(),
+    })
+    .strict()
+    .refine((value) => !(value.date && (value.from || value.to)), { message: 'give "date" or "from"/"to", not both' })
+    .refine((value) => !(value.to && value.days), { message: 'give "to" or "days", not both' }),
+);
 const gameInput = z.object({ game: z.string().trim().min(1).max(60).optional() }).strict();
 const pityInput = gameInput;
 const none = z.object({}).strict();
@@ -83,7 +111,7 @@ const none = z.object({}).strict();
  */
 function fit<T>(head: Record<string, unknown>, key: string, rows: T[], tail: Record<string, unknown> = {}): Record<string, unknown> {
   let shown = rows.length;
-  const build = (count: number) => ({ ...head, [key]: rows.slice(0, count), ...(count < rows.length ? { more: rows.length - count, moreNote: "More were left out: narrow it (a day, a game, a word)." } : {}), ...tail });
+  const build = (count: number) => ({ ...head, [key]: rows.slice(0, count), ...(count < rows.length ? { more: rows.length - count, moreNote: `${rows.length - count} more were left out: say there are more, never that there's nothing. Narrow it (a day, a game, a word) for the rest.` } : {}), ...tail });
   while (shown > 0 && JSON.stringify(build(shown), null, 2).length > SLICE_CHARS) shown -= Math.max(1, Math.ceil((shown - 1) / 8));
   return build(shown);
 }
@@ -285,32 +313,48 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
       if (!query) return true;
       return [event.title, event.subCategory ?? "", event.eventType ?? "", event.eventType ? typeWords(event.eventType) : "", event.category].some((text) => text.toLowerCase().includes(query));
     });
-    // What starts soonest first; something already running counts as starting at the window's start.
-    matches.sort((a, b) => Math.max(a.startMs, from) - Math.max(b.startMs, from) || a.endMs - b.endMs);
+    // What starts in the stretch first, by its start (21 Dec: windows already running filled the slice and the day's own
+    // events were cut); then what started before it and still runs, marked so.
+    const before = (event: LifeEvent) => !event.recurrence && event.startMs < from;
+    matches.sort((a, b) => Number(before(a)) - Number(before(b)) || a.startMs - b.startMs || a.title.localeCompare(b.title));
     const { head, tail } = await frame(folder, snapshot);
     const range = fromDay || params.to ? { from: fromDay ?? "the start", to: params.to ?? "on" } : {};
-    return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", matches.map((event) => eventRow(snapshot, event)), { ...(matches.length ? { refNote: REF_NOTE } : {}), ...tail });
+    const rows = matches.map((event) => ({ ...eventRow(snapshot, event), ...(before(event) ? { alreadyRunning: true } : {}) }));
+    return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", rows, { ...(matches.length ? { refNote: REF_NOTE } : {}), ...tail });
   }
 
+  /** A day she gave upcoming ("2026-12-23", "tomorrow", 「23日」), else her refusal. */
+  function upcomingDay(value: string): string {
+    const day = dayParam(value, now(), tz());
+    if (!day) throw new LifeosRefused(`“${clean(value, 40)}” isn't a day LifeOS can read: give it as YYYY-MM-DD.`);
+    return day;
+  }
+
+  /**
+   * What's on, day by day: a `date` (and `days` from it), `from`/`to`, or today and the next six. Each day lists what
+   * starts then (earlier today included), grouped by game; lifeos-days.ts `daysView`.
+   */
   async function upcoming(params: z.infer<typeof upcomingInput>, ctx: AdapterContext) {
     const { folder, snapshot } = await need(ctx);
-    const days = params.days ?? 7;
-    const fromMs = now();
-    const toMs = fromMs + days * DAY_MS;
+    const today = dayOf(now(), tz());
+    let first: string;
+    let last: string;
+    if (params.date) {
+      first = upcomingDay(params.date);
+      last = addDays(first, (params.days ?? 1) - 1);
+    } else if (params.from || params.to) {
+      first = params.from ? upcomingDay(params.from) : today;
+      last = params.to ? upcomingDay(params.to) : addDays(first, (params.days ?? 7) - 1);
+    } else {
+      first = today;
+      last = addDays(today, (params.days ?? 7) - 1);
+    }
+    if (last < first) throw new LifeosRefused("That stretch ends before it starts.");
+    if (startOfDay(last, tz()) - startOfDay(first, tz()) >= MAX_UPCOMING_DAYS * DAY_MS) throw new LifeosRefused(`Ask about ${MAX_UPCOMING_DAYS} days or fewer at a time.`);
     const game = gameOf(snapshot, params.game);
     const mine = snapshot.events.filter((event) => !game || event.subCategory === game);
-    const starting = mine.filter((event) => !event.recurrence && event.startMs >= fromMs && event.startMs < toMs);
-    const repeating = mine
-      .filter((event) => event.recurrence && touches(event, fromMs, toMs))
-      .slice(0, 12)
-      .map((event) => ({ ref: refOf(snapshot.events, event), title: event.title, ...(event.subCategory ? { subCategory: event.subCategory } : {}), repeats: repeatWords(event.recurrence) }));
     const { head, tail } = await frame(folder, snapshot);
-    return fit(
-      { ...head, days, ...(game ? { game } : {}), count: starting.length },
-      "events",
-      starting.map((event) => eventRow(snapshot, event)),
-      { ...(repeating.length ? { repeating, repeatingNote: "These repeat through the window; LifeOS's snapshot lists each one once." } : {}), ...(starting.length || repeating.length ? { refNote: REF_NOTE } : {}), ...tail },
-    );
+    return daysView(mine, first, last, tz(), { ...head, ...(game ? { game } : {}) }, tail, SLICE_CHARS);
   }
 
   async function ongoing(params: z.infer<typeof gameInput>, ctx: AdapterContext) {
@@ -625,7 +669,8 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
         {
           id: "upcoming",
           tier: "read",
-          description: "LifeOS events starting in the next few days, and the repeating ones that run through them. Params {days?: 1–14, default 7, game?}.",
+          description:
+            'What\'s on in LifeOS, day by day: what starts each day (grouped by game), the repeating ones, and how many windows already run through it. For a day they name ("the 23rd", "tomorrow", 「23日」) always give it: {"date": "2026-12-23"}; {"from", "to"} for a stretch; {} is today and the next six days. Params {date?, from?, to? (YYYY-MM-DD), days?: 1–14, game?}. Say it back briefly, as speech; when leftOut is there, say there are more, never that there\'s nothing.',
           input: upcomingInput,
           readsText: true,
         },

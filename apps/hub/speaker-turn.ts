@@ -1387,6 +1387,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           emitStep(reader.flush());
           return { note: LIFEOS_CALL_NOTE, requireTool: true as const };
         }
+        // 21 Dec: "Nothing on the 23rd in LifeOS." after reads of today only, and the 23rd had nine. A day said to have
+        // nothing needs a read of that day that found none and wasn't cut: else one pass that reads it and puts it right.
+        if (!lookupPass && connectorsLine) {
+          const nothing = connectorsBox.nothingNote(saidSoFar);
+          if (nothing) {
+            lookupPass = true;
+            emitStep(reader.flush());
+            return { note: nothing, requireTool: true as const };
+          }
+        }
         if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && (promisesLookup(saidSoFar) || deniesConnectorAbility(saidSoFar))) {
           lookupPass = true;
           emitStep(reader.flush());

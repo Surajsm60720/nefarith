@@ -512,6 +512,12 @@ describe("planning before a tool call is never said (Prometheus and This Mac, 6 
       ["mood calm 0.4\nOne sec.", "Disk's fine, 212 GB free.\nThe owner also asked about CPU. I need to check the processes next.", "Chrome's the heavy one."],
       "One sec.\nDisk's fine, 212 GB free.\nChrome's the heavy one.",
     ],
+    // 21 Dec: where her lookup stands, said before it, just after a reply that had read LifeOS.
+    [
+      "nef",
+      ["mood calm 0.4\nI haven't actually checked LifeOS yet, so I can't say for sure. Let me look.", "Three Wuthering Waves windows start today."],
+      "Let me look.\nThree Wuthering Waves windows start today.",
+    ],
   ];
   for (const [agent, rounds, want] of leaks) {
     it(`never says: ${rounds[0]!.trim().split("\n").at(-1)!.slice(0, 48)}`, () => {

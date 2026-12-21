@@ -3,6 +3,9 @@ import { askedAgainQuestions, lifeosDrafts, startsLifeosAdd } from "./builtin/li
 import { carriesChange, CLOCK_SKEW_MS, confirmAnswer, declines, defers, HOLD_LINE, isJapaneseReadBack, isPlainQuestion, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
 import type { ChangeKind } from "./types.ts";
+import { ownerTimeZone } from "../reminders.ts";
+import { askedDays, coverAskedDays, readCoverage, unbackedNothing, type Coverage } from "./asked-days.ts";
+import { dayWords } from "./builtin/calendar-shared.ts";
 
 /**
  * Her four connector tools. They sit in HUB_TOOLS once, after the app tools,
@@ -337,6 +340,16 @@ export function createConnectorToolbox(args: {
     awaitedAtStart = false;
   }
   const asksChange = awaitedAtStart || lifeos.adding || ownerAsks.some((kind) => kind !== "draft");
+  // The days their message asks about ("23rd Dec", "tomorrow", 「23日」): every read of what's on covers them (asked-days.ts).
+  const zone = ownerTimeZone();
+  let asked: string[] = [];
+  try {
+    asked = args.ownerText ? askedDays(args.ownerText, clock, zone) : [];
+  } catch {
+    asked = [];
+  }
+  /** What each read of what's on in this reply covered and found. */
+  const reads: Coverage[] = [];
 
   return {
     handles: isConnectorTool,
@@ -510,17 +523,68 @@ export function createConnectorToolbox(args: {
       if (japanese) return all.length > 1 ? `${all.length}件の変更：${all.join(" ")} ${all.length}件とも進めていい？` : `${all[0]!} これで進めていい？`;
       return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
+    /**
+     * Her words say a day has nothing ("Nothing on the 23rd in LifeOS.") with no read behind it: no read in this reply
+     * covered that day, one that did was cut short, or one found events then (21 Dec). The note for one more pass that
+     * reads the day and puts it right; null when what she said is backed, or isn't about a day's plans.
+     */
+    nothingNote(said: string): string | null {
+      const aboutPlans = reads.length > 0 || PLANS_WORDS.test(args.ownerText ?? "");
+      if (!aboutPlans) return null;
+      let gap: ReturnType<typeof unbackedNothing> = null;
+      try {
+        gap = unbackedNothing(said, asked, reads, clock, zone);
+      } catch {
+        return null;
+      }
+      if (!gap) return null;
+      const where = gap.connectors.length ? gap.connectors.map((id) => CONNECTOR_WORDS[id] ?? id).join(" and ") : "LifeOS and the calendars they asked about";
+      const day = `${dayWords(gap.day)} (${gap.day})`;
+      const why =
+        gap.found === null
+          ? `no read in this reply looked at ${day}, so nothing you said about that day is from a result`
+          : gap.found > 0
+            ? `a read in this reply found ${gap.found} on ${day}`
+            : `the read that covered ${day} was cut short, so there's more than it listed`;
+      return `[context] You said there's nothing on ${dayWords(gap.day)}, but ${why}. Call connector_invoke now for ${where} with {"date": "${gap.day}"}, then put it right in a few words and list what's on briefly, as speech. Don't say anything before the call.`;
+    },
     async apply(given: ToolCall): Promise<ToolOutcome> {
       const call = asConnectorCall(given);
       count += 1;
       const order = count;
       if (call.name === "list_connectors") return { content: args.connectors.describe(), status: "read" };
+      // A read of what's on that misses the day they asked about reads that day instead (21 Dec: agenda {} for "the 23rd").
+      let input = call.input;
+      let filled: string | null = null;
+      if (call.name === "connector_invoke" && asked.length) {
+        try {
+          const sent = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+          const connector = typeof sent.connector === "string" ? sent.connector.trim().toLowerCase() : "";
+          const action = typeof sent.action === "string" ? sent.action.trim() : "";
+          const fixed = coverAskedDays(connector, action, sent.params, asked, clock, zone);
+          if (fixed) {
+            input = { ...sent, params: fixed.params };
+            filled = fixed.note;
+          }
+        } catch {
+          // Her call runs as she made it.
+        }
+      }
       const outcome =
         call.name === "connector_confirm"
           ? await args.connectors.confirm(call.input, caller)
           : call.name === "connector_undo"
             ? await args.connectors.undo(caller)
-            : await args.connectors.invoke(call.input, caller);
+            : await args.connectors.invoke(input, caller);
+      if (outcome.read) {
+        try {
+          const covered = readCoverage(outcome.read.connector, outcome.read.action, outcome.read.result, zone);
+          if (covered) reads.push(covered);
+        } catch {
+          // A read the hub can't judge backs no "nothing".
+        }
+      }
+      if (filled && outcome.ok) outcome.content = `${outcome.content}\n${filled}`;
       if (outcome.ran?.length) ranNowAt.push(...outcome.ran.map((ran, index) => ({ at: order + index / 100, ran })));
       if (outcome.clipboard) {
         try {
@@ -546,6 +610,11 @@ export function createConnectorToolbox(args: {
     },
   };
 }
+
+/** Their message is about plans: a "nothing" of hers about a day must have a read behind it. */
+const PLANS_WORDS = /\b(?:calend[ae]rs?|life\s*os|life's|schedule|agenda|events?|plans?|planned|busy|free|anything\s+on)\b|予定|カレンダー|イベント|スケジュール/i;
+/** The connectors by the names she knows them by. */
+const CONNECTOR_WORDS: Record<string, string> = { lifeos: "lifeos (upcoming)", googlecalendar: "googlecalendar (agenda)", applecalendar: "applecalendar (agenda)" };
 
 /** A read-back said as done: "Delete “X” on …" → "deleted “X” on …". */
 function pastTense(summary: string): string {
