@@ -604,6 +604,10 @@ describe("promisesLookup", () => {
       "Let me check your Gmail for the latest email.",
       "Checking your calendar now.",
       "I'm going to look through your PRs.",
+      // 24 Dec: asked to read an email out, both replies ended here with no call.
+      "Opening that Acme email now to read it.",
+      "I'm calling Gmail to open that Acme email now.",
+      "Let me open that email for you.",
     ]) assert.equal(promisesLookup(said), true, said);
   });
   it("leaves answers, offers and questions alone", () => {

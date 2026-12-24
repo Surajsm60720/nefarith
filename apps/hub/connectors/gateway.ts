@@ -490,7 +490,7 @@ function revivePending(id: string, data: unknown): Pending | null {
 
 /** Said after the list whenever one can be used. */
 export const CONNECTOR_GUIDE =
-  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't. For a change they asked for, make the call: the hub reads it back and asks for their yes, so don't ask first. Where a connector says “no read-back”, a change they asked for that names its event runs on the call: say what ran, in a few words. When they say “undo” (or “put it back”), call connector_undo.";
+  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't. For a change they asked for, make the call: the hub reads it back and asks for their yes, so don't ask first. Where a connector says “no read-back”, a change they asked for that names its event runs on the call: say what ran, in a few words. When they say “undo” (or “put it back”), call connector_undo. Asked about one thing an earlier read listed (an email, an event, a PR), find it again and open it now (an email: search by its sender or subject, then read it by id), and answer from it; don't offer to, or say you haven't opened it.";
 
 /** The id a manifest file asks for, if it can be read at all (to tell "taken" from "invalid"). */
 function safeId(text: string): string {

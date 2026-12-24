@@ -680,12 +680,13 @@ export function promisesLookup(said: string): boolean {
   const last = sentences.at(-1);
   if (!last) return false;
   if (/\?\s*$/.test(last)) return false;
-  const verb = String.raw`(?:check|pull|get|grab|look(?:\s+(?:up|at|through|into))?|fetch|read|find|go\s+through|run|search|see\s+what)`;
+  const verb = String.raw`(?:check|pull(?:\s+up)?|get|grab|look(?:\s+(?:up|at|through|into))?|fetch|read|open|find|go\s+through|run|search|see\s+what)`;
   const promise = new RegExp(
     String.raw`\b(?:let\s+me|i['’]ll|i\s+will|i['’]m\s+(?:going\s+to|gonna)|(?:i\s+)?(?:still\s+)?need\s+to)\s+(?:just\s+|quickly\s+|now\s+|go\s+(?:and\s+)?)?${verb}\b`,
     "i",
   );
-  const progress = /\b(?:checking|pulling|looking\s+(?:it\s+)?up|fetching|grabbing|searching)\b[^.!?]*\b(?:now|your|for\s+you)\b/i;
+  // 24 Dec: "Opening that Acme email now to read it." and "I'm calling Gmail to open that Acme email now.", nothing called.
+  const progress = /\b(?:checking|pulling|looking\s+(?:it\s+)?up|fetching|grabbing|searching|opening|reading|calling)\b[^.!?]*\b(?:now|your|for\s+you)\b/i;
   return promise.test(last) || progress.test(last);
 }
 
