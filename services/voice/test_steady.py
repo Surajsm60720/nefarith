@@ -203,7 +203,7 @@ class PacingRules(unittest.TestCase):
 
     def test_mid_reply_a_retry_must_beat_what_is_playing(self):
         now = [10.0]
-        pacing = Pacing(clock=lambda: now[0])
+        pacing = Pacing(pause_s=0.0, clock=lambda: now[0])
         pacing.sent(3.0)  # 3 s of her voice went out at t=10
         now[0] = 11.0
         self.assertTrue(pacing.allows(0.0, 2.0))  # done at 13.0: what was sent ends at 13.0
@@ -229,12 +229,34 @@ class PacingRules(unittest.TestCase):
         self.assertTrue(pacing.allows(0.0, 2.5, far=True))  # her first words in another voice: wait
         self.assertFalse(pacing.allows(0.0, 3.5, far=True))
         now = [10.0]
-        pacing = Pacing(clock=lambda: now[0])
+        pacing = Pacing(pause_s=0.0, clock=lambda: now[0])
         pacing.sent(3.0)
         now[0] = 11.0
         self.assertFalse(pacing.allows(0.0, 2.5))
         self.assertTrue(pacing.allows(0.0, 2.5, far=True))  # a 1.2 s pause rather than another voice
         self.assertFalse(pacing.allows(0.0, 4.0, far=True))
+
+
+    def test_mid_reply_a_near_miss_may_take_a_short_breath(self):
+        # 25 Dec: off takes mid-reply went out with no retry; now a retry may leave up to a second's pause.
+        now = [10.0]
+        pacing = Pacing(clock=lambda: now[0])
+        pacing.sent(3.0)  # plays until 13.0
+        now[0] = 11.0
+        self.assertTrue(pacing.allows(0.0, 3.2))  # done at 14.2: a 0.9 s pause past 13.3
+        self.assertFalse(pacing.allows(0.0, 3.5))  # 14.5: past 14.3
+
+    def test_pauses_in_one_reply_are_capped(self):
+        now = [10.0]
+        pacing = Pacing(pause_s=1.0, pause_budget_s=1.5, clock=lambda: now[0])
+        pacing.sent(2.0)  # plays until 12.0
+        now[0] = 13.0  # a retry ran: she waited 1 s before this piece
+        pacing.sent(2.0)
+        self.assertAlmostEqual(pacing.paused_s, 1.0)
+        self.assertAlmostEqual(pacing.plays_until, 15.0)  # it starts when it arrives, not at 12.0
+        now[0] = 13.5
+        self.assertTrue(pacing.allows(0.0, 2.2))  # 15.7: 0.4 s past 15.3, within the 0.5 s left
+        self.assertFalse(pacing.allows(0.0, 2.5))  # 16.0: past it
 
 
 class BandFor(unittest.TestCase):

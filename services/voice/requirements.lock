@@ -74,6 +74,7 @@ Pygments==2.21.0
 pyopenjtalk==0.4.1
 pyparsing==3.3.3
 python-dateutil==4.0.0
+pyworld==0.3.5
 PyYAML==6.0.4
 rdflib==7.6.0
 referencing==0.37.0

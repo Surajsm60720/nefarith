@@ -3,6 +3,8 @@ mlx-audio[tts]
 misaki[en]
 misaki[ja]
 soundfile
+# Moves an off-pitch take back to her voice, keeping her timbre (mend.py)
+pyworld
 num2words
 spacy
 espeakng-loader

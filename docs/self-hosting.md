@@ -175,7 +175,7 @@ The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VO
 | `NEF_KOKORO_SOCKET_TIMEOUT` | `30` | Seconds a client may stop reading or sending before it's dropped, which frees a reply it held. |
 | `NEF_STEADY` | `1` | The pitch check on every English reply piece. `0` turns it off: English streams as it renders, with no retries. |
 | `NEF_STEADY_DRIFT_WINDOW` | `20` | How many of each companion's recent replies the live drift count keeps (Settings › Voice › Voice check). |
-| `NEF_STEADY_SHORT_S`, `NEF_STEADY_FIRST_PIECE_CHARS`, `NEF_STEADY_FIRST_PIECE_CHARS_JA`, `NEF_STEADY_FIRST_BUDGET_S`, `NEF_STEADY_FIRST_BUDGET_S_JA`, `NEF_STEADY_FIRST_SPLIT_CHARS`, and the `NEF_STEADY_*_ST` and `NEF_STEADY_BACKOFF_S` bands | tuned | Tuning for the pitch check: how long a first piece is, how long she may take to start, and how far a piece may drift. Leave them unless you're tuning voices; `docs/apps/ARCHITECTURE.md` lists each. |
+| `NEF_STEADY_SHORT_S`, `NEF_STEADY_FIRST_PIECE_CHARS`, `NEF_STEADY_FIRST_PIECE_CHARS_JA`, `NEF_STEADY_FIRST_BUDGET_S`, `NEF_STEADY_FIRST_BUDGET_S_JA`, `NEF_STEADY_FIRST_SPLIT_CHARS`, `NEF_STEADY_PAUSE_S`, `NEF_STEADY_PAUSE_BUDGET_S`, `NEF_STEADY_MEND`, and the `NEF_STEADY_*_ST` and `NEF_STEADY_BACKOFF_S` bands | tuned | Tuning for the pitch check: how long a first piece is, how long she may take to start, how long she may pause mid-reply for a retry, whether an off take is moved back to her pitch, and how far a piece may drift. Leave them unless you're tuning voices; `docs/apps/ARCHITECTURE.md` lists each. |
 | `NEF_IRODORI_BAND_HZ` | `12` | How far (Hz) a Japanese piece may stray from her voice's pitch before it's rendered again. |
 
 ### Tool variables

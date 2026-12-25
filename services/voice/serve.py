@@ -52,6 +52,7 @@ from render_guard import (  # noqa: E402
     ramp_pieces,
 )
 from spoken import say_units  # noqa: E402
+from mend import mend  # noqa: E402
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 from baselines import Activity, Baseline, Busy, Calibrator, file_digest  # noqa: E402
 from steady import JOIN_GAP_S, Band, Frames, Pacing, Take, judge, judge_in_reply, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
@@ -520,6 +521,23 @@ def report(who: str, lang: str, best: Take, takes: list[Take], baseline: Baselin
         print(line, flush=True)
 
 
+# 25 Dec, the owner's pick: a take still off after every retry is moved back to her pitch (mend.py)
+# rather than sent as it is. NEF_STEADY_MEND=0 sends the closest take unchanged, as before.
+MEND = os.environ.get("NEF_STEADY_MEND", "1") != "0"
+
+
+def mended(best: Take, rate: int, baseline: Baseline, measure, who: str, lang: str) -> Take:
+    """The take to send: `best`, or `best` moved back toward her pitch when it missed (mend.mend).
+    A mend that throws sends `best` unchanged: the check must never cost her a reply."""
+    if not MEND or best.good:
+        return best
+    try:
+        return mend(best, rate, baseline.hz, measure) or best
+    except Exception as exc:  # noqa: BLE001
+        log_failure(f"voice-steady mend ({who} {'ja' if lang == 'j' else 'en'})", exc)
+        return best
+
+
 def check_failed(who: str, lang: str):
     """A pitch measurement that threw: logged, and the take goes out unjudged."""
 
@@ -636,6 +654,7 @@ def clone_chunks(
                 more=lambda takes: short_seeds(takes, SAMPLE_RATE, SHORT_TAKE_S, SHORT_SEEDS),
                 on_error=check_failed(who, lang),
             )
+            best = mended(best, SAMPLE_RATE, baseline, measure, who, lang)
             report(who, lang, best, takes, baseline)
             if index == 0:
                 head_hz = best.verdict.hz
@@ -923,6 +942,7 @@ def irodori_chunks(
             on_error=check_failed(key, "j"),
         )
         if baseline is not None:
+            best = mended(best, IRODORI_RATE, baseline, measure, key, "j")
             report(key, "j", best, takes, baseline)
             said_ok = said_ok and best.good
             if said_ok:

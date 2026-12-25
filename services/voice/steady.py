@@ -168,6 +168,10 @@ MAX_PHRASE_ST = 6.5
 # A take this far past its band (or silent, or babbling past its end) sounds like someone else, not
 # her on a lively line: worth a longer wait for another take than a near miss is (Pacing.far_extra_s).
 FAR_ST = float(os.environ.get("NEF_STEADY_FAR_ST", "1.5"))
+# Mid-reply, a retry may leave a pause of up to this before its piece (Pacing.pause_s), and the
+# pauses of one reply add up to at most PAUSE_BUDGET_S (25 Dec).
+PAUSE_RETRY_S = float(os.environ.get("NEF_STEADY_PAUSE_S", "1.0"))
+PAUSE_BUDGET_S = float(os.environ.get("NEF_STEADY_PAUSE_BUDGET_S", "2.0"))
 
 
 def band_for(lines_hz: Sequence[float], baseline_hz: float, base: Band = Band()) -> Band:
@@ -428,6 +432,8 @@ class Take:
     seed: int
     # Ran to its token cap: it babbled past its end (render_guard.piece_max_tokens).
     capped: bool = False
+    # Moved back toward her pitch by this many semitones (mend.py); 0 when sent as rendered.
+    mended_st: float = 0.0
 
     @property
     def good(self) -> bool:
@@ -555,11 +561,14 @@ class Pacing:
 
     Before anything is sent (the first piece), retries may add at most `first_extra_s` to
     when she starts, or more while she still starts within `first_budget_s` of the reply's
-    start (her language's budget: a Japanese take costs 3 s, so 1.5 s alone allows none). Once audio is going out, a retry must finish before what was sent has
-    played (from the first audio sent, at real time) plus `margin_s`; otherwise the closest
-    take stands, rather than a silence mid-reply. A take that sounds like someone else (`far`)
-    is worth `far_extra_s` more of either: a short wait over another voice. A whole clip
-    rendered for later (`live` False) isn't paced: nobody is waiting on it."""
+    start (her language's budget: a Japanese take costs 3 s, so 1.5 s alone allows none). Once audio
+    is going out, a retry may finish up to `pause_s` after what was sent has played (plus `margin_s`):
+    a short breath mid-reply rather than an off take (25 Dec, the owner's pick: option 1 of the pitch
+    fix). Those pauses add up to at most `pause_budget_s` a reply, so a reply with several off pieces
+    never stalls again and again; past it the closest take stands (mended, mend.py). A take that sounds
+    like someone else (`far`) is worth `far_extra_s` more of either. Playback is followed as it really
+    goes: audio sent after the last ran out starts when it arrives, and the wait before it counts as a
+    pause. A whole clip rendered for later (`live` False) isn't paced: nobody is waiting on it."""
 
     def __init__(
         self,
@@ -568,6 +577,8 @@ class Pacing:
         margin_s: float = 0.3,
         far_extra_s: float = 1.5,
         first_budget_s: float = 0.0,
+        pause_s: float = PAUSE_RETRY_S,
+        pause_budget_s: float = PAUSE_BUDGET_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.live = live
@@ -576,25 +587,38 @@ class Pacing:
         self.first_extra_s = first_extra_s
         self.margin_s = margin_s
         self.far_extra_s = far_extra_s
+        self.pause_s = pause_s
+        self.pause_budget_s = pause_budget_s
         self.clock = clock
         self.first_sent: float | None = None
         self.sent_s = 0.0
+        # When what was sent so far will have played, and how long she has waited mid-reply.
+        self.plays_until: float | None = None
+        self.paused_s = 0.0
 
     def sent(self, seconds: float) -> None:
+        now = self.clock()
         if self.first_sent is None:
-            self.first_sent = self.clock()
+            self.first_sent = now
         self.sent_s += seconds
+        if self.plays_until is None:
+            self.plays_until = now
+        elif now > self.plays_until:
+            self.paused_s += now - self.plays_until
+            self.plays_until = now
+        self.plays_until += seconds
 
     def allows(self, extra_s: float, cost_s: float, far: bool = False) -> bool:
         if not self.live:
             return True
         more = self.far_extra_s if far else 0.0
-        if self.first_sent is None:
+        if self.first_sent is None or self.plays_until is None:
             return (
                 extra_s + cost_s <= self.first_extra_s + more
                 or self.clock() - self.started + cost_s <= self.first_budget_s + more
             )
-        return self.clock() + cost_s <= self.first_sent + self.sent_s + self.margin_s + more
+        breath = min(self.pause_s, max(0.0, self.pause_budget_s - self.paused_s))
+        return self.clock() + cost_s <= self.plays_until + self.margin_s + breath + more
 
 
 def short_seeds(takes: Sequence[Take], rate: int, seconds: float, seeds: Sequence[int]) -> tuple[int, ...]:
@@ -620,17 +644,21 @@ def report_lines(who: str, lang: str, best: Take, takes: list[Take], baseline_hz
             lines.append(log_line(who, lang, take.verdict, baseline_hz, band, outcome, attempt, take.seed))
     if best.verdict.reason == "unjudged":
         return lines
-    if len(takes) > 1 or not best.good:
-        chosen = next(i for i, take in enumerate(takes) if take is best)
-        outcome = "repaired" if best.good else "kept-closest"
-        lines.append(log_line(who, lang, best.verdict, baseline_hz, band, outcome, chosen, best.seed))
+    if len(takes) > 1 or not best.good or best.mended_st:
+        # A mended take (mend.py) is the closest one moved back: it carries that take's seed.
+        chosen = next((i for i, take in enumerate(takes) if take is best or take.seed == best.seed), len(takes) - 1)
+        outcome = "mended" if best.mended_st else "repaired" if best.good else "kept-closest"
+        lines.append(log_line(who, lang, best.verdict, baseline_hz, band, outcome, chosen, best.seed, best.mended_st))
     return lines
 
 
-def log_line(who: str, lang: str, verdict: Verdict, baseline_hz: float, band: Band, outcome: str, attempt: int, seed: int | None) -> str:
+def log_line(
+    who: str, lang: str, verdict: Verdict, baseline_hz: float, band: Band, outcome: str, attempt: int, seed: int | None, moved_st: float = 0.0,
+) -> str:
     """One voice.log line for a detection or a repair."""
     lang_name = "ja" if lang == "j" else "en"
     seed_part = f" seed={seed}" if seed is not None else ""
+    seed_part += f" moved={moved_st:+.1f}st" if moved_st else ""
     return (
         f"voice-steady {outcome}: {who} {lang_name} take={attempt + 1}{seed_part} "
         f"median={verdict.hz:.0f}Hz ({verdict.off_st:+.1f} st) worst={verdict.worst_hz:.0f}Hz ({verdict.worst_st:+.1f} st) "
