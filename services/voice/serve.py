@@ -51,6 +51,7 @@ from render_guard import (  # noqa: E402
     Pace,
     ramp_pieces,
 )
+from spoken import say_units  # noqa: E402
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 from baselines import Activity, Baseline, Busy, Calibrator, file_digest  # noqa: E402
 from steady import JOIN_GAP_S, Band, Frames, Pacing, Take, judge, judge_in_reply, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
@@ -710,11 +711,12 @@ def check_request(lang: str, design: dict | None) -> dict | None:
     return None
 
 
-def reply_text(segments: list[dict]) -> str:
+def reply_text(segments: list[dict], lang: str = "e") -> str:
+    """The reply as she says it: units after numbers written out (spoken.say_units, 25 Dec "jelly bytes")."""
     text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
     if not text:
         raise SpeechRefused(400, "Nothing to say")
-    return text
+    return say_units(text, lang)
 
 
 def stream_audio(
@@ -941,7 +943,7 @@ def _stream_audio(
     watch: ReplyWatch | None = None,
 ):
     ja = japanese_voice(lang, design)
-    text = reply_text(segments)
+    text = reply_text(segments, lang)
     key = str(design.get("key") or "voice")
     # She is speaking now: retries are paced so she neither starts late nor stops mid-reply.
     pacing = Pacing(live=True, first_budget_s=FIRST_BUDGET_S_JA if ja is not None else FIRST_BUDGET_S)
@@ -1033,7 +1035,7 @@ def synth_segments(
 
 def _synth_segments(segments: list[dict], lang: str, design: dict, cancelled=None, checked: bool = True) -> tuple[np.ndarray, str]:
     ja = japanese_voice(lang, design)
-    text = reply_text(segments)
+    text = reply_text(segments, lang)
     if ja is not None:
         chunks = list(irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled), checked=checked))
         if not chunks:
