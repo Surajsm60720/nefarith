@@ -1,3 +1,4 @@
+import { createNotifyStore } from "./notify/store.ts";
 import { createSettingsStore, settingsEnvFrom } from "./settings.ts";
 import { privateDir, privateFiles, sqliteFiles } from "./file-modes.ts";
 import { resolve } from "node:path";
@@ -306,6 +307,8 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     devices,
     /** Notes and reminders asked for in a turn that read a file or the screen, waiting for the owner's yes (held-saves.ts). */
     heldSaves: createHeldSaves(),
+    /** What the phone is told, and the owner's choices about it (notify/). */
+    notify: createNotifyStore(db),
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
     /** `read`, asked again only after a write (`untilWrite`). */

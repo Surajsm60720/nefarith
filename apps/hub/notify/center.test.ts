@@ -1,0 +1,119 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { createNotifyCenter } from "./center.ts";
+import { createNtfy } from "./ntfy.ts";
+import { isQuiet, quietEnds } from "./quiet.ts";
+import { createNotifyStore } from "./store.ts";
+
+function setup(at = "2026-12-26T12:00:00Z") {
+  let time = new Date(at);
+  let down = false;
+  const calls: { method: string; url: string; body: Record<string, unknown> | null }[] = [];
+  const store = createNotifyStore(new DatabaseSync(":memory:"));
+  const ntfy = createNtfy({
+    env: {},
+    fetch: (async (url: string, init: RequestInit) => {
+      if (down) throw new TypeError("fetch failed");
+      calls.push({ method: init.method!, url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });
+      return new Response("{}");
+    }) as unknown as typeof fetch,
+  });
+  const center = createNotifyCenter({ store, ntfy, now: () => time, timeZone: () => "UTC" });
+  store.patch({ on: true });
+  return { center, store, calls, go: (iso: string) => (time = new Date(iso)), offline: (value: boolean) => (down = value) };
+}
+const down = { kind: "service", key: "service:jellyfin", agent: "amethyst", text: "Jellyfin's down." } as const;
+const up = { kind: "service", agent: "amethyst", text: "Jellyfin's back.", quietly: true } as const;
+
+describe("notification center", () => {
+  it("sends nothing until it's on, then once per key", async () => {
+    const t = setup();
+    t.store.patch({ on: false });
+    await t.center.post(down);
+    expect(t.calls).toHaveLength(0);
+    t.store.patch({ on: true });
+    await t.center.post(down);
+    await t.center.post(down);
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0]!.body).toMatchObject({ title: "Amethyst", message: "Jellyfin's down.", priority: 4, click: "nefarith://stage" });
+    expect(t.calls[0]!.body!.topic).toMatch(/^nefarith-[0-9a-f]{32}$/);
+  });
+
+  it("says it's back without a sound, and can tell the next outage", async () => {
+    const t = setup();
+    await t.center.post(down);
+    await t.center.settle(down.key, up);
+    await t.center.post(down);
+    expect(t.calls.map((call) => call.body!.priority)).toEqual([4, 2, 4]);
+  });
+
+  it("holds through quiet hours, drops what fixed itself, and sends the rest as one", async () => {
+    const t = setup("2026-12-26T23:30:00Z");
+    t.store.patch({ quiet: { on: true } });
+    await t.center.post(down);
+    await t.center.post({ ...down, key: "service:plex", text: "Plex is down." });
+    await t.center.post({ ...down, key: "service:nas", text: "The NAS is down." });
+    await t.center.settle(down.key, up);
+    await t.center.flush();
+    expect(t.calls).toHaveLength(0);
+    t.go("2026-12-27T07:00:00Z");
+    await t.center.flush();
+    await t.center.flush();
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0]!.body!.message).toBe("Amethyst: Plex is down.\nAmethyst: The NAS is down.");
+  });
+
+  it("lets reminders ring in quiet hours unless told not to", async () => {
+    const t = setup("2026-12-26T23:30:00Z");
+    t.store.patch({ quiet: { on: true } });
+    await t.center.post({ kind: "reminder", key: "r1", agent: "nef", text: "Pills." });
+    expect(t.calls).toHaveLength(1);
+    t.store.patch({ quiet: { reminders: false } });
+    await t.center.post({ kind: "reminder", key: "r2", agent: "nef", text: "Door." });
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("keeps a failed one and tries again", async () => {
+    const t = setup();
+    t.offline(true);
+    await t.center.post(down);
+    expect(t.center.view().lastError).toBe("Couldn't reach ntfy.");
+    t.offline(false);
+    await t.center.flush();
+    expect(t.calls).toHaveLength(1);
+    expect(t.center.view().lastError).toBeNull();
+  });
+
+  it("schedules ahead once, moves out of quiet hours and takes it back", async () => {
+    const t = setup();
+    t.store.patch({ quiet: { on: true } });
+    const notice = { kind: "mac", agent: "nef", text: "Your Mac hasn't answered." } as const;
+    expect(await t.center.schedule("mac", new Date("2026-12-27T01:00:00Z"), notice)).toBe(true);
+    await t.center.schedule("mac", new Date("2026-12-27T01:00:00Z"), notice);
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0]!.body).toMatchObject({ sequence_id: "mac", delay: String(Date.parse("2026-12-27T07:00:00Z") / 1000) });
+    expect(await t.center.unschedule("mac")).toBe(true);
+    expect(t.calls[1]).toMatchObject({ method: "DELETE" });
+    expect(t.calls[1]!.url).toMatch(/\/mac$/);
+  });
+
+  it("puts summary kinds aside until the summary takes them", async () => {
+    const t = setup();
+    await t.center.post({ kind: "lifeos", key: "l1", agent: "sonora", text: "The event ends tonight." });
+    expect(t.calls).toHaveLength(0);
+    expect(t.center.takeSummary().map((row) => row.text)).toEqual(["The event ends tonight."]);
+    expect(t.center.takeSummary()).toHaveLength(0);
+  });
+});
+
+describe("quiet hours", () => {
+  const quiet = { on: true, from: "23:00", to: "07:00", reminders: true };
+  it("crosses midnight on the owner's clock", () => {
+    expect(isQuiet(quiet, new Date("2026-12-26T17:29:00Z"), "Asia/Kolkata")).toBe(false);
+    expect(isQuiet(quiet, new Date("2026-12-26T17:30:00Z"), "Asia/Kolkata")).toBe(true);
+    expect(quietEnds(quiet, new Date("2026-12-26T17:30:00Z"), "Asia/Kolkata").toISOString()).toBe("2026-12-27T01:30:00.000Z");
+  });
+  it("is never quiet when both ends match", () => {
+    expect(isQuiet({ ...quiet, to: "23:00" }, new Date("2026-12-26T23:30:00Z"), "UTC")).toBe(false);
+  });
+});

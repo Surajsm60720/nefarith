@@ -50,6 +50,8 @@ import { registerStageTouchRoutes } from "./stage-touch.ts";
 import { fetchLoadedModel } from "./touch-prerender.ts";
 import { registerConnectorRoutes } from "./connectors/routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
+import { registerNotifications } from "./notify/index.ts";
+import type { Ntfy } from "./notify/ntfy.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
 import { createEventStream, lazySse } from "./sse.ts";
 import { useHouseLanguage } from "./turn-context.ts";
@@ -211,6 +213,8 @@ type Deps = {
    * model, 4 s at most). Without it, reminders go off with the templated line.
    */
   reminderWords?: Translate;
+  /** Notifications to the iPhone (notify/): tests pass their own ntfy and tick by hand (`tickMs` 0). */
+  notify?: { ntfy?: Ntfy; tickMs?: number };
   /** Hub-wide turn ceilings (turn-limit.ts); tests that drive many turns raise them. */
   turnLimits?: Partial<TurnLimits>;
   /** Which speech models are installed (voice-models.ts); defaults to asking the voice CLI. */
@@ -799,6 +803,18 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     compose: deps.reminderWords
       ? createReminderComposer({ call: deps.reminderWords, agents, model: () => anthropic.modelFor?.() ?? cfg.modelFast, logUsage })
       : undefined,
+  });
+  const notifications = registerNotifications({
+    app,
+    db,
+    events,
+    speaker: speakerRoutes.speaker,
+    agents,
+    now,
+    timeZone,
+    words: deps.reminderWords,
+    model: () => anthropic.modelFor?.() ?? cfg.modelFast,
+    ...deps.notify,
   });
   // How many memories wait for the owner's OK, pushed as a `memories` event when it changes (the
   // Mac's menu bar badge). Proposals arrive with turns and leave by accept, reject, edit or delete,

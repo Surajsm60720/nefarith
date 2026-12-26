@@ -2452,6 +2452,20 @@ export function createConnectors(deps: {
     },
 
     /** The Check button: reach the service. Stores the outcome as lastError (or clears it). */
+    /**
+     * A read the hub makes by itself on a timer (notify/): the same checks and limits as hers, with no audit
+     * row, "last used" or kept error, so a look every minute doesn't bury what she did. `down`: the service
+     * failed or didn't answer; without it, the connector is off, not set up or needs its sign-in.
+     */
+    async watch(id: string, actionId: string, params: unknown = {}, wantedAccount?: string): Promise<{ ok: true; result: unknown } | { ok: false; down: boolean; error: string }> {
+      const checked = checkCall(id, actionId, params, wantedAccount);
+      if (!checked.ok) return { ok: false, down: false, error: checked.content };
+      const { call } = checked;
+      if (call.action.tier !== "read" || call.adapter.manifest.kind !== "builtin") return { ok: false, down: false, error: "Only a built-in read can be watched." };
+      const reached = await reach(call, (ctx) => call.adapter.invoke(call.action.id, call.data, ctx));
+      return reached.ok ? { ok: true, result: reached.value } : { ok: false, down: reached.failed, error: reached.error };
+    },
+
     async check(id: string): Promise<CheckResult | null> {
       const adapter = registry.get(id);
       if (!adapter) return null;
