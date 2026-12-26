@@ -66,6 +66,7 @@ final class HubEvents {
     /// Which device plays her voice: this Mac (true), or another by name.
     /// `(here, name, seq)`: seq goes up with every claim, so an event older than this Mac's own claim is stale.
     var onSpeaker: (Bool, String, Int) -> Void = { _, _, _ in }
+    var onConnected: () -> Void = {}
     private var task: Task<Void, Never>?
     private var generation = 0
     /// One picture when the owner asks her to look (apps/hub/capture.ts), and camera mode's session.
@@ -130,6 +131,7 @@ final class HubEvents {
                 if (response as? HTTPURLResponse)?.statusCode == 200 {
                     attempt = 0
                     NativeTalk.log("events: connected")
+                    onConnected()
                     let connectors = model.connectors
                     Task { await connectors.hubConnected() }
                     var parser = SSEParser()

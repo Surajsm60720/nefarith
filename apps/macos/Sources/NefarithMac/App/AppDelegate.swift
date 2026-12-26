@@ -190,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // The camera goes off with the app, whatever camera mode was doing.
         hubEvents.endCameraModeForQuit()
+        macPresence.quitting()
         model.services.stopAll()
     }
 
@@ -461,6 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hubEvents.onReminder = { [weak self] reminder in self?.reminderAlerts.handle(reminder) }
         // One speaker at a time: the owner picked up the iPhone, so native talk goes quiet here.
         hubEvents.onSpeaker = { [weak self] here, name, seq in self?.nativeTalk.speakerChanged(here: here, name: name, seq: seq) }
+        hubEvents.onConnected = { [weak self] in self?.macPresence.hubConnected() }
         hubEvents.start()
         observeScreenForStage()
     }
