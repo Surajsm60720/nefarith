@@ -218,7 +218,7 @@ describe("her answers and questions after the phone left", () => {
     t.later(11);
     await t.run("phone");
     await t.run("phone");
-    expect(t.said()).toEqual(["I need your yes first: Add “Dentist” to Work, Tue 29 Dec 10:00–11:00. Tell me in the chat."]);
+    expect(t.said()).toEqual(["I need your yes before I go ahead. Tell me in our chat."]);
     expect(t.db.notify.live(`approval:${reply}`)).not.toBeNull();
     waiting = [];
     await t.run("phone");
@@ -233,7 +233,7 @@ describe("her answers and questions after the phone left", () => {
     t.hooks.turnEnded(ended(phone));
     t.later(30);
     await t.run("phone");
-    expect(t.said()).toEqual(["I need your yes first: Keep the note “buy stamps”. Tell me in the chat."]);
+    expect(t.said()).toEqual(["I need your yes before I go ahead. Tell me in our chat."]);
   });
 
   it("names a new device on one plain line", async () => {

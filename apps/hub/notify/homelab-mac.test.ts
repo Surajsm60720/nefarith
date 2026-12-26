@@ -30,6 +30,7 @@ describe("the dead man's switch over time", () => {
     const calls: { method: string; url: string; body: Record<string, unknown> | null }[] = [];
     const ntfy = createNtfy({
       env: {},
+      gapMs: 0,
       fetch: (async (url: string, init: RequestInit) => {
         if (hub.ntfy === "down") throw new TypeError("fetch failed");
         if (hub.ntfy === "stuck") return new Promise(() => {});
@@ -127,7 +128,7 @@ describe("in the whole hub", () => {
     const db = openDb(cfg);
     db.notify.patch({ on: true });
     const calls: string[] = [];
-    const ntfy = createNtfy({ env: {}, fetch: (async (_url: string, init: RequestInit) => (calls.push(init.method!), new Response("{}"))) as unknown as typeof fetch });
+    const ntfy = createNtfy({ env: {}, gapMs: 0, fetch: (async (_url: string, init: RequestInit) => (calls.push(init.method!), new Response("{}"))) as unknown as typeof fetch });
     const app = await createApp({ cfg, db, anthropic: createAnthropic(cfg), voice: createSwitchableVoice(cfg), speechCache: createSpeechCache(), agents: loadAgents(cfg.root), notify: { ntfy, tickMs: 0 }, voiceStatusIntervalMs: 0 });
     const base = await app.listen({ port: 0, host: "127.0.0.1" });
     const headers = { "x-nef-client": "macos" };

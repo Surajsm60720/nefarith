@@ -18,8 +18,8 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
   const { store, ntfy, now } = deps;
   let lastError: string | null = null;
   let flushing: Promise<void> | null = null;
-  /** What waits at ntfy, kept across restarts: `same` says exactly what was sent, so it isn't sent twice. */
-  type Waiting = { topic: string; at: string; kind?: Kind; same?: string };
+  /** What waits at ntfy, kept across restarts: `same` says exactly what was sent, so it isn't sent twice. `unsure`: sent, and ntfy hasn't said it has it. */
+  type Waiting = { topic: string; at: string; kind?: Kind; same?: string; unsure?: boolean };
   const SCHEDULED = "scheduled:";
 
   const asPush = (row: Pick<NoticeRow, "agent" | "text" | "open" | "ring">): Push => ({ agent: row.agent, text: row.text, open: row.open ?? undefined, ring: row.ring });
@@ -147,9 +147,12 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
       }
       // A new topic: the old one's listener mustn't get it.
       if (known && known.topic !== config.topic && !(await center.unschedule(id))) return false;
+      const next: Waiting = { topic: config.topic, at: due.toISOString(), kind: notice.kind };
+      // Kept before it's sent: if ntfy takes it and the answer is lost, it can still be taken back.
+      if (!known) store.set(SCHEDULED + id, { ...next, unsure: true });
       try {
         await ntfy.send(config.topic, push, { id, at: due });
-        store.set(SCHEDULED + id, { topic: config.topic, at: due.toISOString(), kind: notice.kind, same } satisfies Waiting);
+        store.set(SCHEDULED + id, { ...next, same });
         worked();
         return true;
       } catch (error) {
@@ -174,7 +177,7 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
     /** When ntfy sends (or sent, within the last day) this one; null when nothing was scheduled under it. */
     scheduledAt(id: string): Date | null {
       const known = store.get<Waiting>(SCHEDULED + id);
-      return known ? new Date(known.at) : null;
+      return known && !known.unsure ? new Date(known.at) : null;
     },
     scheduledIds: (prefix: string): string[] => store.keys(SCHEDULED + prefix).map((key) => key.slice(SCHEDULED.length)),
     /**

@@ -80,7 +80,7 @@ describe("notifications in the hub", () => {
       now: () => new Date(Date.now() + shift),
       timeZone: "Asia/Kolkata",
       network: { tailscaleName: async () => null, interfaces: () => ({}), phonePort: 0, allowSource: () => true },
-      notify: { tickMs: 40, ntfy: createNtfy({ env: {}, fetch: (async (_url: string, init: RequestInit) => (init.body && pushed.push(JSON.parse(String(init.body))), new Response("{}"))) as unknown as typeof fetch }) },
+      notify: { tickMs: 40, ntfy: createNtfy({ env: {}, gapMs: 0, fetch: (async (_url: string, init: RequestInit) => (init.body && pushed.push(JSON.parse(String(init.body))), new Response("{}"))) as unknown as typeof fetch }) },
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     port = (app.server.address() as { port: number }).port;
@@ -135,7 +135,7 @@ describe("notifications in the hub", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     shift += 21_000;
     await until(() => pushed.length === 1);
-    expect(pushed[0]!.message).toBe("I need your yes first: Add “Dentist”, Tue 29 Dec 10:00, in Test Calendar. Tell me in the chat.");
+    expect(pushed[0]!.message).toBe("I need your yes before I go ahead. Tell me in our chat.");
     expect(pushed[0]!.click).toBe("nefarith://thread/t2");
     const key = db.notify.since("2000").find((row) => row.kind === "approval")!.key;
     step = { calls: [], words: "mood calm 0.4\nOkay, I won't." };

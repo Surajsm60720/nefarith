@@ -12,6 +12,7 @@ function setup(at = "2026-12-26T12:00:00Z") {
   const store = createNotifyStore(new DatabaseSync(":memory:"));
   const ntfy = createNtfy({
     env: {},
+    gapMs: 0,
     fetch: (async (url: string, init: RequestInit) => {
       if (down) throw new TypeError("fetch failed");
       calls.push({ method: init.method!, url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });
@@ -153,6 +154,33 @@ describe("what waits at ntfy", () => {
     t.store.patch({ kinds: { summary: "summary" } });
     await t.center.post({ kind: "summary", key: "s", agent: "nef", text: "Two things today." });
     expect(t.calls[0]!.body!.priority).toBe(2);
+  });
+});
+
+describe("changes to a scheduled one", () => {
+  it("go one at a time with a gap, so ntfy.sh can't miss one", async () => {
+    const at: { method: string; ms: number }[] = [];
+    const ntfy = createNtfy({ env: {}, gapMs: 60, fetch: (async (_url: string, init: RequestInit) => (at.push({ method: init.method!, ms: performance.now() }), new Response("{}"))) as unknown as typeof fetch });
+    const push = { agent: "nef", text: "x", ring: true } as const;
+    const later = { id: "mac", at: new Date() };
+    await Promise.all([ntfy.send("t", push, later), ntfy.send("t", push, later), ntfy.cancel("t", "mac"), ntfy.send("t", push)]);
+    // The plain one doesn't wait for them.
+    expect(at.slice(0, 2).map((call) => call.method)).toEqual(["POST", "POST"]);
+    const mine = [at[0]!, at[2]!, at[3]!];
+    expect(mine[2]!.method).toBe("DELETE");
+    expect(mine[1]!.ms - mine[0]!.ms).toBeGreaterThan(50);
+    expect(mine[2]!.ms - mine[1]!.ms).toBeGreaterThan(50);
+  });
+
+  it("can take back one whose answer was lost", async () => {
+    const t = setup();
+    t.offline(true);
+    const notice = { kind: "mac", agent: "nef", text: "Your Mac hasn't answered." } as const;
+    expect(await t.center.schedule("mac", new Date("2026-12-26T13:00:00Z"), notice)).toBe(false);
+    expect(t.center.scheduledAt("mac")).toBeNull();
+    t.offline(false);
+    expect(await t.center.unschedule("mac")).toBe(true);
+    expect(t.calls.map((call) => call.method)).toEqual(["DELETE"]);
   });
 });
 

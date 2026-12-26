@@ -60,6 +60,7 @@ export function personal(at: string) {
   app.log.error = ((error: unknown) => void errors.push(error)) as typeof app.log.error;
   const ntfy = createNtfy({
     env: {},
+    gapMs: 0,
     fetch: (async (url: string, init: RequestInit) => {
       if (offline) throw new TypeError("fetch failed");
       calls.push({ method: init.method!, url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });

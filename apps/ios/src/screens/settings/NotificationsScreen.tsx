@@ -86,7 +86,7 @@ export function NotificationsScreen() {
       {view.recent.length ? <Recent notices={view.recent.slice(0, RECENT)} onOpen={(to) => openDestination({ dispatch: navigation.dispatch, getRootState: () => navigation.getState() }, to)} /> : null}
 
       <Footnote>
-        {`Alerts pass through ${ownServer(view) ? 'your ntfy server' : 'ntfy’s servers'}, so event names and emails are left out of them. Reminder text is included, and so is a change waiting for your yes.`}
+        {`Alerts pass through ${ownServer(view) ? 'your ntfy server' : 'ntfy’s servers'}, so event names and emails are left out of them. Reminder text is included.`}
       </Footnote>
     </SubPage>
   )

@@ -47,7 +47,7 @@ The phone offers "In the morning summary" only for `service`, `monitor`, `alert`
 
 ntfy's server can read every message, and so can anyone who has the topic. The topic is a random name the hub makes. If someone else has seen it, make a new one on the phone; the old one stops at once.
 
-Calendar event names and emails are left out. Two kinds do carry the owner's words: reminders, and `approval`, which reads the change back and so can name an event.
+Calendar event names and emails are left out. Reminders do carry the owner's words. `approval` says only that she needs a yes, never to what.
 
 ## ntfy: what to know
 

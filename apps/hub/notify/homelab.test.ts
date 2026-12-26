@@ -52,6 +52,7 @@ async function setup() {
   const reads = new Map<string, Read | ((params: unknown) => Read)>();
   const ntfy = createNtfy({
     env: {},
+    gapMs: 0,
     fetch: (async (_url: string, init: RequestInit) => {
       if (hub.ntfyDown) throw new TypeError("fetch failed");
       calls.push({ method: init.method!, body: init.body ? JSON.parse(String(init.body)) : null });

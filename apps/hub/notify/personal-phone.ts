@@ -51,11 +51,8 @@ export function phoneNotices(deps: NotifyDeps) {
       if (turn.told || events.hasStream(turn.device)) continue;
       if (now().getTime() - (events.leftAt(turn.device) ?? turn.at) < GONE_MS) continue;
       write(read().map((other) => (same(other, turn) ? { ...other, told: true } : other)));
-      const waits = waitingOn(turn);
-      const text =
-        turn.kind === "approval"
-          ? `I need your yes first: ${plainText(waits[0]!, 160)}${waits.length > 1 ? ` And ${waits.length - 1} more.` : ""} Tell me in the chat.`
-          : "Your answer's ready. It's waiting in our chat.";
+      // Never what the change is, or what she answered: the words go through ntfy's servers.
+      const text = turn.kind === "approval" ? "I need your yes before I go ahead. Tell me in our chat." : "Your answer's ready. It's waiting in our chat.";
       await postUntil(deps, { kind: turn.kind, key: keyOf(turn), agent: agentOf(turn), text, open: { thread: turn.thread } }, now().getTime() + DAY);
     }
   }
