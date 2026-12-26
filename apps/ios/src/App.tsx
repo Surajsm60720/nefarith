@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef, type ComponentRef } from 'react'
 import { createBottomTabNavigator, createStackNavigator, NavigationContainer } from 'nitro-ui-navigation'
 import { ChatEditScreen, ChatsCleanupScreen } from './screens/ChatEditScreen'
 import { ChatScreen } from './screens/ChatScreen'
@@ -16,18 +16,30 @@ import { ConnectorScreen } from './screens/settings/ConnectorScreen'
 import { ConnectionsTab, ConnectorsScreen } from './screens/settings/ConnectorsScreen'
 import { LanguageScreen } from './screens/settings/LanguageScreen'
 import { NicknamesScreen } from './screens/settings/NicknamesScreen'
+import { NotificationKindScreen } from './screens/settings/NotificationKindScreen'
+import { NotificationsScreen } from './screens/settings/NotificationsScreen'
 import type { MemoryFilter, MemoryKind } from './library'
 import { startConnectionChecks } from './connectionCheck'
-import { getState, refreshConnection, useApp } from './state'
+import type { TabName } from './links'
+import { kindInfo, type Kind } from './notifications'
+import { openPendingLink } from './openLink'
+import { getState, onLink, refreshConnection, useApp } from './state'
 import { getSyncState, onSyncState, reconnectNow, startSync, stopSync } from './sync'
 import { talk } from './talk'
 import { startVoiceRoute } from './voiceRoute'
 import { haptic } from './native'
 
 export type RootRoutes = {
-  Home: undefined
+  /** `screen`: the tab to show. */
+  Home: { screen: TabName } | undefined
   /** `messageId`: open at this message (a search hit) instead of the newest. */
-  Chat: { threadId: string; title: string; messageId?: string }
+  Chat: {
+    threadId: string
+    title: string
+    messageId?: string
+    /** From a notification: if the chat is gone, show Chats instead. */
+    orChats?: boolean
+  }
   ChatEdit: { threadId: string; title: string }
   ChatsCleanup: undefined
   /** `agentId`: only what she keeps (from Settings › Nicknames). */
@@ -40,6 +52,8 @@ export type RootRoutes = {
   Logs: undefined
   Language: undefined
   Nicknames: undefined
+  Notifications: undefined
+  NotificationKind: { kind: Kind }
   Connectors: undefined
   Connector: { id: string; title: string }
   AddConnector: undefined
@@ -119,10 +133,16 @@ export function App() {
     if (online) reconnectNow()
   }, [online])
 
+  // Links (links.ts): one the app was opened with, once the screens are up, and any that come later.
+  // Unpaired, the pairing screen takes them.
+  const container = useRef<ComponentRef<typeof NavigationContainer>>(null)
+  const openedWith = useCallback(() => openPendingLink(container.current, true), [])
+  useEffect(() => (paired ? onLink(() => openPendingLink(container.current, false)) : undefined), [paired])
+
   if (!paired) return <PairScreen />
 
   return (
-    <NavigationContainer onStateChange={onNavigationState}>
+    <NavigationContainer ref={container} onReady={openedWith} onStateChange={onNavigationState}>
       <Root.Navigator initialRouteName="Home">
         <Root.Screen name="Home" component={Home} options={{ headerShown: false }} />
         {/* Her own header (face, name, mood) over her theme; the edge swipe back still works. */}
@@ -138,6 +158,8 @@ export function App() {
         <Root.Screen name="Logs" component={LogsScreen} options={{ title: 'Logs' }} />
         <Root.Screen name="Language" component={LanguageScreen} options={{ title: 'Language' }} />
         <Root.Screen name="Nicknames" component={NicknamesScreen} options={{ title: 'Nicknames' }} />
+        <Root.Screen name="Notifications" component={NotificationsScreen} options={{ title: 'Notifications' }} />
+        <Root.Screen name="NotificationKind" component={NotificationKindScreen} options={({ route }) => ({ title: kindInfo(route.params.kind)?.title ?? 'Notification' })} />
         <Root.Screen name="Connectors" component={ConnectorsScreen} options={{ title: 'Connections' }} />
         <Root.Screen name="Connector" component={ConnectorScreen} options={({ route }) => ({ title: route.params.title })} />
         <Root.Screen name="AddConnector" component={AddConnectorScreen} options={{ title: 'Add a connection', presentation: 'modal', sheetGrabberVisible: true }} />

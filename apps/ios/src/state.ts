@@ -322,17 +322,19 @@ talk.addOnEventListener((name, data) => {
     case 'link':
       if (linkHandlers.size) {
         for (const handler of linkHandlers) handler()
-      } else {
-        // Already paired: a pairing link is dropped, never kept for later.
-        talk.takePendingLink()
-        const name = currentHub()?.name ?? 'your Mac'
-        setVoice({ notice: { kind: 'link', text: `Already paired with ${name}. Unpair in Settings first.`, at: Date.now() } })
       }
       break
   }
 })
 
-/** Called when the app is opened with a link (a pairing QR code scanned by the Camera). */
+/** Already paired: a pairing link is dropped, never kept for later. */
+export function refusePairLink() {
+  talk.takePendingLink()
+  const name = currentHub()?.name ?? 'your Mac'
+  setVoice({ notice: { kind: 'link', text: `Already paired with ${name}. Unpair in Settings first.`, at: Date.now() } })
+}
+
+/** Called when the app is opened with a link: a pairing QR code scanned by the Camera, or a notification. */
 export function onLink(handler: () => void): () => void {
   linkHandlers.add(handler)
   return () => {

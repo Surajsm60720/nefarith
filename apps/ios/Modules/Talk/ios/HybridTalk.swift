@@ -88,14 +88,24 @@ final class HybridTalk: HybridTalkSpec {
     }
 
     func takePendingLink() throws -> String? {
-        let defaults = UserDefaults.standard
-        let link = defaults.string(forKey: "nef.pendingLink")
-        let at = defaults.double(forKey: "nef.pendingLinkAt")
-        defaults.removeObject(forKey: "nef.pendingLink")
-        defaults.removeObject(forKey: "nef.pendingLinkAt")
-        // A pairing code lasts 10 minutes; an older link is never acted on later (say, after unpairing).
-        guard Date().timeIntervalSince1970 - at < 600 else { return nil }
+        let link = try peekPendingLink()
+        UserDefaults.standard.removeObject(forKey: "nef.pendingLink")
+        UserDefaults.standard.removeObject(forKey: "nef.pendingLinkAt")
         return link
+    }
+
+    func peekPendingLink() throws -> String? {
+        // A pairing code lasts 10 minutes; an older link is never acted on later (say, after unpairing).
+        guard Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: "nef.pendingLinkAt") < 600 else { return nil }
+        return UserDefaults.standard.string(forKey: "nef.pendingLink")
+    }
+
+    func appExpiresAt() throws -> Double {
+        (AppExpiry.date?.timeIntervalSince1970 ?? 0) * 1000
+    }
+
+    func askForExpiryAlerts() throws {
+        DispatchQueue.main.async { AppExpiry.refresh(ask: true) }
     }
 
     // MARK: Talking over her

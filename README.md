@@ -72,7 +72,7 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 
 ## On your iPhone
 
-The iPhone app (`apps/ios`) pairs with your Mac by scanning a code. Your chats, memories and connectors stay on the Mac. The phone records what you say, plays her voice and shows the stage. You can also set the Action button to start talking to her. While she listens and answers, the Dynamic Island shows what you said and her reply.
+The iPhone app (`apps/ios`) pairs with your Mac by scanning a code. Your chats, memories and connectors stay on the Mac. The phone records what you say, plays her voice and shows the stage. You can also set the Action button to start talking to her. While she listens and answers, the Dynamic Island shows what you said and her reply. Turn on notifications and they can also tell you when a service goes down, an answer is ready or it's about to rain, through the free [ntfy](https://ntfy.sh) app ([what gets sent](docs/apps/NOTIFICATIONS.md)).
 
 <table>
   <tr>

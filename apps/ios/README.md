@@ -19,7 +19,7 @@ That builds a signed `tmp/ipa/Nefarith.ipa`, installs it on the iPhone connected
 
 **Then pair it**: on the Mac, Settings › iPhone, turn on "Let your iPhone connect", point the iPhone Camera at the QR code and tap Pair in Nefarith.
 
-**Every 7 days** (free Apple account) the app stops opening. Run the script again; your pairing and chats stay.
+**Every 7 days** (free Apple account) the app stops opening. Run the script again; your pairing and chats stay. Once you've allowed notifications, the phone warns you a day and 3 hours before.
 
 **Installing the file by hand**: with the iPhone connected, `xcrun devicectl device install app --device <id> tmp/ipa/Nefarith.ipa` (`xcrun devicectl list devices` shows the id), or drag the `.ipa` onto the phone in Finder or Xcode › Window › Devices and Simulators. It only installs on iPhones registered to the team; one plugged in while the script runs is registered automatically.
 

@@ -260,6 +260,7 @@ export function Footnote({ children }: { children: string }) {
 export function Row({
   icon,
   title,
+  titleLines,
   detail,
   value,
   right,
@@ -271,6 +272,8 @@ export function Row({
 }: {
   icon?: ReactNode
   title: string
+  /** Cut a long title after this many lines. Fixed for the row's life (NitroUI can't change it in place). */
+  titleLines?: number
   detail?: string
   value?: string
   right?: ReactNode
@@ -290,7 +293,7 @@ export function Row({
       {icon}
       <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingRight: 16, gap: space.m }}>
         <View layout={{ flex: 1, gap: 1 }}>
-          <Text {...font.row} color={destructive ? palette.danger : palette.label} iosRenderer="label">
+          <Text {...font.row} color={destructive ? palette.danger : palette.label} numberOfLines={titleLines} iosRenderer="label">
             {title}
           </Text>
           {detail ? (

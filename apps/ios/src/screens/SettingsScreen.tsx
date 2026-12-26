@@ -4,7 +4,9 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Button, Card, Face, Footnote, Header, Icon, Page, relativeTime, Row, RowSymbol, Section, Step, Toggle, useConfirm, usePalette } from '../components/ui'
-import { haptic } from '../native'
+import { expiryLine } from '../appExpiry'
+import { appExpiresAt, haptic } from '../native'
+import { statusLine, type NotificationsView } from '../notifications'
 import { hubFetch } from '../hub'
 import { refreshConnection, setSpeakReplies, unlink, useApp, type Agent } from '../state'
 import { talk } from '../talk'
@@ -12,6 +14,7 @@ import { hex, space } from '../theme'
 import { languageTitle, useHubResource, type CastMember, type SharedSettings } from './settings/shared'
 import { SavedSpeechSection } from './settings/SavedSpeechSection'
 import { TalkOverSection } from './settings/TalkOverSection'
+import { useSetUp } from './settings/useNotifications'
 
 /**
  * The phone's settings: which Mac it talks to and how well, talking, the reply language and
@@ -32,6 +35,10 @@ export function SettingsScreen() {
   const settings = useHubResource<SharedSettings>('/api/settings', ['settings'])
   const cast = useHubResource<{ agents: CastMember[] }>('/api/agents', ['names'])
   const actionUsed = useActionButtonLastUsed()
+  const notifications = useHubResource<NotificationsView>('/api/notifications', ['notifications'])
+  const notify = notifications.state.kind === 'ready' ? notifications.state.value : null
+  const [notifySetUp] = useSetUp(notify)
+  const expiry = expiryLine(appExpiresAt())
 
   const check = async () => {
     setChecking(true)
@@ -87,6 +94,12 @@ export function SettingsScreen() {
 
   return (
     <Page header={<Header title="Settings" />}>
+      {expiry ? (
+        <Section>
+          <Row icon={<RowSymbol name="clock.badge.exclamationmark" color={palette.warn} />} title={expiry} detail="Install Nefarith again from your Mac. Your chats and pairing stay." last />
+        </Section>
+      ) : null}
+
       <Section header="Your Mac" footer={connection.state === 'online' ? `Using ${connection.url.replace(/^https?:\/\//, '')}` : undefined}>
         <Row icon={<RowSymbol name="wifi" color={hex('#64A8FF')} />} title={hubName} detail={status} value={connection.state === 'online' ? `${connection.ms} ms` : undefined} />
         <Row
@@ -131,6 +144,17 @@ export function SettingsScreen() {
           right={<FaceStack agents={agents} />}
           chevron
           onPress={online ? () => navigation.push('Nicknames') : undefined}
+          last
+        />
+      </Section>
+
+      <Section>
+        <Row
+          icon={<RowSymbol name="bell.badge" color={hex('#FF6961')} />}
+          title="Notifications"
+          detail={notify ? statusLine(notify, notifySetUp) : online && notifications.state.kind === 'loading' ? 'Loading…' : 'Shown when your Mac is reachable'}
+          chevron
+          onPress={() => navigation.push('Notifications')}
           last
         />
       </Section>

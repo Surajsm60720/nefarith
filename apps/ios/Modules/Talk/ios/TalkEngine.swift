@@ -155,7 +155,7 @@ final class TalkEngine {
                 TalkEngine.shared.emit("liveWords", ["text": text, "final": final])
             }
         }
-        // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
+        // A link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
         NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.emit("link", [:]) }
         }

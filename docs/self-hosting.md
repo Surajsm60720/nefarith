@@ -147,6 +147,15 @@ Only the chat key is required. Everything else has a working default.
 | `NEF_LOCAL_TOKEN` | none | A secret that requests from this machine must show, in an `x-nef-local-token` header or a `nef_local` cookie. Unset, the hub trusts anything on `127.0.0.1`, including other programs and other people's accounts on the same computer. See [Requests from this machine](#requests-from-this-machine). With `NEF_TRUST_LOOPBACK=0`, a request on `127.0.0.1` that shows it is still treated as this machine. |
 | `NEF_DEV_ORIGIN` | none | Pages on this machine at another port that may use the API, comma-separated (`http://127.0.0.1:3000`). Any other is refused (a site is the same whatever the port). `npm run dev` proxies `/api` through its own page, so it doesn't need this. |
 
+**Notifications on the iPhone**
+
+The hub sends them through [ntfy](https://ntfy.sh) once they're turned on in the iPhone app (Settings › Notifications). Nothing here is needed to use ntfy.sh. How it works and what passes through it: [apps/NOTIFICATIONS.md](apps/NOTIFICATIONS.md).
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_NTFY_URL` | `https://ntfy.sh` | Your own ntfy server. Set `upstream-base-url: "https://ntfy.sh"` on it, or iPhones may get alerts hours late. |
+| `NEF_NTFY_TOKEN` | none | An access token for that server, if it asks for one. It's sent with every message. |
+
 **Data and switches**
 
 | Variable | Default | What it does |

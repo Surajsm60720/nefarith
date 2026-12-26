@@ -13,6 +13,9 @@ type Optional = {
   readAloud?: (threadId: string, messageId: string) => void
   reduceMotion?: () => boolean
   faceImage?: (agentId: string) => ArrayBuffer | undefined
+  peekPendingLink?: () => string | undefined
+  appExpiresAt?: () => number
+  askForExpiryAlerts?: () => void
 }
 
 const engine = talk as unknown as Optional
@@ -74,4 +77,19 @@ export function faceImage(agentId: string): ArrayBuffer | undefined {
   } catch {
     return undefined
   }
+}
+
+/** The link the app was opened with, still waiting (`talk.takePendingLink` takes it). */
+export function peekPendingLink(): string | undefined {
+  return has('peekPendingLink') ? engine.peekPendingLink!() : undefined
+}
+
+/** When this copy of the app stops opening (a free Apple account), in ms; 0 if it doesn't. */
+export function appExpiresAt(): number {
+  return has('appExpiresAt') ? engine.appExpiresAt!() : 0
+}
+
+/** Notifications were turned on: the alerts before that date may ask for permission now. */
+export function askForExpiryAlerts() {
+  if (has('askForExpiryAlerts')) engine.askForExpiryAlerts!()
 }

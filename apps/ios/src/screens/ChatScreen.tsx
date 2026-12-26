@@ -93,7 +93,7 @@ function createRows() {
 const glossAsked = new Set<string>()
 
 export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } }) {
-  const { threadId, messageId } = route.params
+  const { threadId, messageId, orChats } = route.params
   const insets = useSafeAreaInsets()
   const keyboard = useKeyboardInset()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
@@ -167,6 +167,16 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   useEffect(() => {
     void refresh()
   }, [refresh, turns, live])
+
+  // Opened from a notification, and the chat is already gone: Chats, not a dead end.
+  const seen = useRef(false)
+  if (load.kind === 'ready') seen.current = true
+  const lost = orChats === true && !seen.current && load.kind === 'failed' && load.gone
+  useEffect(() => {
+    if (!lost) return
+    navigation.popToTop()
+    navigation.navigate('Home', { screen: 'Chats' })
+  }, [lost, navigation])
 
   /** What she saved from this chat: memories, reminders and notes, placed where they happened. */
   const refreshEvents = useCallback(async () => {

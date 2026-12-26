@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
@@ -25,6 +25,13 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
   const [problem, setProblem] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const [check, setCheck] = useState<Check | null>(null)
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
+
+  // Opened from a link, the bar doesn't know its name yet.
+  const name = list.state.kind === 'ready' ? list.state.value.connectors.find((c) => c.id === route.params.id)?.name : undefined
+  useEffect(() => {
+    if (name && name !== route.params.title) navigation.setParams({ title: name })
+  }, [name, navigation, route.params.title])
 
   if (list.state.kind !== 'ready') {
     return (

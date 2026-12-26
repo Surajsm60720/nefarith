@@ -38,8 +38,14 @@ export declare class Talk extends HybridObject {
   send(threadId: string, text: string, speak: boolean): void
   /** Stop listening, the reply and its voice. */
   stop(): void
-  /** The link the app was opened with (a pairing link), once; a `link` event says a new one came. */
+  /** The link the app was opened with (src/links.ts), once; a `link` event says a new one came. */
   takePendingLink(): string | undefined
+  /** The same link, left where it is. */
+  peekPendingLink(): string | undefined
+  /** When this copy of the app stops opening (free Apple account), in ms since 1970; 0 if it doesn't. */
+  appExpiresAt(): number
+  /** Notifications were just turned on: iOS may ask to allow the alerts before that date, if it never has. */
+  askForExpiryAlerts(): void
   /** When the Action button (or the Control, Siri, Shortcuts) last started a conversation, in ms since 1970; 0 if never. */
   actionButtonLastUsed(): number
   /**

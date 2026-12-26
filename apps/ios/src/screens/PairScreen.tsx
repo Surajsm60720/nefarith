@@ -4,7 +4,8 @@ import { Linking } from 'nitro-ui-core'
 import { ScrollView, ScrollViewContent, Text, TextInput, useColorScheme, useKeyboardInset, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { QRScanner, QRScannerAccess, type CameraPermission } from 'app-talk'
 import { Backdrop, Button, Callout, Night, Step, useTap } from '../components/ui'
-import { pair, parseInvite, type PairInvite } from '../pairing'
+import { parseInvite, parseLink, type PairInvite } from '../links'
+import { pair } from '../pairing'
 import { linked, onLink } from '../state'
 import { talk } from '../talk'
 import { brand, hex, night, space } from '../theme'
@@ -60,6 +61,8 @@ function Pairing() {
   useEffect(() => {
     const take = () => {
       const link = talk.takePendingLink()
+      // A notification's link has nowhere to go before pairing.
+      if (link && parseLink(link).kind !== 'pair') return
       const invite = link ? parseInvite(link) : null
       if (invite?.secret) setStatus({ kind: 'confirm', invite })
       else if (link) setStatus({ kind: 'failed', message: 'That link isn’t a Nefarith pairing link.' })
