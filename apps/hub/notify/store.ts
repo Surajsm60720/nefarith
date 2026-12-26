@@ -19,7 +19,7 @@ export type NotifyConfig = { on: boolean; topic: string; kinds: Record<Kind, Lev
 
 /** open: told, or waiting to be told, and still true. */
 export type NoticeState = "held" | "summary" | "sent" | "failed";
-export type NoticeRow = { key: string; kind: Kind; agent: Notice["agent"]; text: string; open: Open | null; ring: boolean; state: NoticeState; created_at: string; sent_at: string | null; settled: boolean };
+export type NoticeRow = { key: string; kind: Kind; agent: Notice["agent"]; text: string; open: Open | null; ring: boolean; state: NoticeState; created_at: string; sent_at: string | null; failed_at: string | null; settled: boolean };
 
 const newTopic = () => `nefarith-${randomBytes(16).toString("hex")}`;
 
@@ -28,7 +28,7 @@ export function createNotifyStore(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS notify_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS notices (
       id INTEGER PRIMARY KEY, key TEXT NOT NULL, kind TEXT NOT NULL, agent TEXT NOT NULL, text TEXT NOT NULL, open TEXT,
-      ring INTEGER NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT, settled INTEGER NOT NULL DEFAULT 0
+      ring INTEGER NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT, failed_at TEXT, settled INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX IF NOT EXISTS notices_live ON notices (key) WHERE settled = 0;
     CREATE INDEX IF NOT EXISTS notices_state ON notices (state);`);
@@ -103,13 +103,20 @@ export function createNotifyStore(db: DatabaseSync) {
     },
     /** Everything that started since then, over or not, oldest first. */
     since: (iso: string): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE created_at >= ? ORDER BY id`).all(iso).map(row),
+    /** It couldn't be sent. The first time is what counts for how long to keep trying. */
+    fail(key: string, at: string): void {
+      db.prepare(`UPDATE notices SET state = 'failed', failed_at = COALESCE(failed_at, ?) WHERE key = ? AND settled = 0`).run(at, key);
+    },
+    /** How often this was told since then: rows with this key, or starting with it when it ends in ":". */
+    rounds: (key: string, since: string): number =>
+      Number((db.prepare(`SELECT count(*) AS n FROM notices WHERE created_at >= ? AND (key = ? OR (? LIKE '%:' AND substr(key, 1, length(?)) = ?))`).get(since, key, key, key, key) as { n: number }).n),
+    unsettled: (): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE settled = 0 ORDER BY id`).all().map(row),
     /** Unsettled ones in a state, oldest first. */
     waiting: (state: NoticeState): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE state = ? AND settled = 0 ORDER BY id`).all(state).map(row),
     settle(key: string): void {
       db.prepare(`UPDATE notices SET settled = 1 WHERE key = ? AND settled = 0`).run(key);
     },
     recent: (limit = 30): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE state = 'sent' ORDER BY sent_at DESC, id DESC LIMIT ?`).all(limit).map(row),
-    sentSince: (iso: string): number => Number((db.prepare(`SELECT count(*) AS n FROM notices WHERE sent_at >= ?`).get(iso) as { n: number }).n),
     prune(before: string): void {
       db.prepare(`DELETE FROM notices WHERE settled = 1 AND created_at < ?`).run(before);
     },

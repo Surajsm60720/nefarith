@@ -29,7 +29,10 @@ export function createNtfy(args: { env?: NodeJS.ProcessEnv; fetch?: typeof fetch
   const env = args.env ?? process.env;
   const server = (env.NEF_NTFY_URL?.trim() || "https://ntfy.sh").replace(/\/+$/, "");
   const token = env.NEF_NTFY_TOKEN?.trim();
+  let counted = () => {};
   const call = async (path: string, init: RequestInit) => {
+    // Each one counts toward ntfy's daily limit, cancels too.
+    counted();
     const response = await (args.fetch ?? fetch)(`${server}${path}`, {
       ...init,
       redirect: "error",
@@ -43,6 +46,8 @@ export function createNtfy(args: { env?: NodeJS.ProcessEnv; fetch?: typeof fetch
     throw new Error(`ntfy answered ${response.status}.`);
   };
   const gapMs = args.gapMs ?? GAP_MS;
+  let hurry = () => {};
+  const hurried = new Promise<void>((done) => (hurry = done));
   /** The last change to each scheduled id: the next one waits for it, then for the gap. */
   const last = new Map<string, Promise<void>>();
   const inTurn = (topic: string, id: string, work: () => Promise<void>): Promise<void> => {
@@ -50,13 +55,27 @@ export function createNtfy(args: { env?: NodeJS.ProcessEnv; fetch?: typeof fetch
     const mine = (last.get(key) ?? Promise.resolve()).then(work);
     const settled = mine
       .catch(() => {})
-      .then(() => (gapMs ? new Promise<void>((done) => setTimeout(done, gapMs).unref()) : undefined))
+      .then(() => (gapMs ? Promise.race([new Promise<void>((done) => setTimeout(done, gapMs).unref()), hurried]) : undefined))
       .then(() => void (last.get(key) === settled && last.delete(key)));
     last.set(key, settled);
     return mine;
   };
   return {
     server,
+    /** Told of every request, for the center's count. */
+    onRequest: (listener: () => void) => void (counted = listener),
+    /** The hub is closing: the last cancels don't wait out the gap. */
+    hurry: () => hurry(),
+    /** Whether ntfy can be reached at all. Costs none of the daily limit. */
+    async reachable(): Promise<boolean> {
+      try {
+        const response = await (args.fetch ?? fetch)(`${server}/v1/health`, { method: "GET", signal: AbortSignal.timeout(args.timeoutMs ?? 10_000) });
+        await response.body?.cancel();
+        return response.ok;
+      } catch {
+        return false;
+      }
+    },
     /** Sends now, or at `at` (10 seconds to 3 days ahead) under `id`, replacing what waits there. */
     async send(topic: string, push: Push, later?: { id: string; at: Date }): Promise<void> {
       const send = () => call("/", {

@@ -44,6 +44,13 @@ enum HubPower {
         }
     }
 
+    /// Whether the owner could hear this Mac (screen on and unlocked): if not, a reminder also goes to the iPhone.
+    nonisolated static func presenceRequest(away: Bool) -> URLRequest {
+        var request = URLRequest.hub("api/mac/notifications/presence", timeout: 5, method: "POST")
+        request.json(["away": away])
+        return request
+    }
+
     /// Written before the semaphore is signalled and read after it, never at once.
     private final class Answer: @unchecked Sendable { var ok = false }
 }

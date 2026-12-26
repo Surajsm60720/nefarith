@@ -56,6 +56,8 @@ export type NotifyDeps = {
   center: NotifyCenter;
   events: EventStream;
   speaker: Speaker;
+  /** Whether the owner is at the Mac: its screen is on and unlocked, as the Mac app last said. */
+  atMac: { is: boolean };
   agents: Map<AgentId, AgentRecord>;
   now: () => Date;
   timeZone: () => string;

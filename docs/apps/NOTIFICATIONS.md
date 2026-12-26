@@ -9,7 +9,9 @@ Off until turned on in the iPhone app: Settings › Notifications.
 Everything is in `apps/hub/notify`.
 
 - **Checks** (`homelab*.ts`, `personal*.ts`) only say what is true: `center.post` when something starts, `center.settle` when it ends. Each notice has a key, and a key is told once until it's settled.
-- **The center** (`center.ts`) decides the rest: the kind's level, quiet hours, repeats, retries (for an hour) and a ceiling of 80 a day. Past the ceiling, everything but reminders waits for the morning summary.
+- **The center** (`center.ts`) decides the rest: the kind's level, quiet hours, repeats, retries (for an hour) and the daily limit. The hub counts its requests to ntfy: past 150 in 24 hours, everything but reminders waits for the morning summary.
+- **What waited is checked again.** After quiet hours, a sleep or a lost network, a homelab notice goes out only once a fresh look still finds it so. Something that keeps coming and going is told four times in six hours, then left alone.
+- **At the Mac or not.** The Mac app says when its screen locks or sleeps. She says a reminder at the Mac only when the owner is there; otherwise it goes to the phone.
 - **Delivery** (`ntfy.ts`) posts it. The title is the companion's name, the text is hers, and the tap is a `nefarith://` link.
 - A notice with a known time (a reminder, an episode) is left at ntfy up to 3 days ahead, so it arrives even while the Mac sleeps.
 
@@ -47,13 +49,13 @@ The phone offers "In the morning summary" only for `service`, `monitor`, `alert`
 
 ntfy's server can read every message, and so can anyone who has the topic. The topic is a random name the hub makes. If someone else has seen it, make a new one on the phone; the old one stops at once.
 
-Calendar event names and emails are left out. Reminders do carry the owner's words. `approval` says only that she needs a yes, never to what.
+Calendar event names and emails are left out. Reminders do carry the owner's words, a follow-up names what it asks about, and homelab notices carry service, host and alert text. A new device is named. `approval` says only that she needs a yes, never to what.
 
 ## ntfy: what to know
 
 - ntfy.sh takes 250 messages a day from one address. The watch on the Mac uses about 100 of them.
 - The iPhone app can't replace or remove an alert already shown, so each one reads on its own.
-- A scheduled message can be replaced or cancelled until it's delivered.
+- A scheduled message can be replaced or cancelled until it's delivered, but not within about 2 seconds of being sent: ntfy.sh saves in batches and misses the change (measured 26 Dec 2026). `ntfy.ts` keeps 5 seconds between changes to one message. Quitting the Mac app in the 2 seconds after a renewal can therefore still set off "stopped answering".
 - **Your own server:** set `NEF_NTFY_URL`, and `NEF_NTFY_TOKEN` if it needs one (see [self-hosting](../self-hosting.md)). In the ntfy app, turn on "Use another server" when adding the topic. Set `upstream-base-url: "https://ntfy.sh"` on the server, or iOS may deliver hours late. ntfy.sh then gets a message id and a hash of the topic's address, never the text.
 
 ## API
@@ -85,3 +87,8 @@ Anything else only opens the app. Before pairing, every link but `pair` is ignor
 - **Setting up ntfy** shows until the owner says a test arrived. That is kept on the phone for that server and topic, so a new topic asks again.
 - **The app's own expiry.** A free account's build stops opening 7 days after signing. `AppExpiry.swift` reads the date from the app's `embedded.mobileprovision` and schedules two local notifications, a day and 3 hours before. They're set again whenever the app comes to the front. Settings shows the date in the last 3 days. The simulator and App Store builds have no such file, so nothing happens there. Permission is the one reminders asked for, or is asked for when notifications are turned on.
 - **Simulator checks:** `-NefExpiryIn 90000` makes the app run out that many seconds after launch.
+
+## Known limits
+
+- The time zone is read when the hub starts, so after travelling, quiet hours and the summary keep the old one until the Mac app restarts.
+- Going offline and then sleeping sets off "stopped answering": the hub can't reach ntfy to take it back.

@@ -19,10 +19,10 @@ export function reminderNotices(deps: NotifyDeps) {
   const { db, center, events, speaker, now } = deps;
   const idOf = (reminder: Pick<Reminder, "id">) => `${PREFIX}${reminder.id}`;
   const coveredByPhone = (id: number, dueAt: string) => db.devices.list().some((device) => speaker.covers(device.id, id, dueAt));
-  /** The device the owner used last has its app open: it shows and says the reminder itself. */
+  /** The device the owner used last is where they are, with its app open: it shows and says the reminder itself. */
   const someoneThere = () => {
     const current = speaker.current();
-    return events.hasStream(current === MAC ? null : current);
+    return current === MAC ? deps.atMac.is && events.hasStream(null) : events.hasStream(current);
   };
   const notice = (reminder: Reminder, late = false): Omit<Notice, "key"> => {
     const thread = reminder.thread_id ? db.getThread(reminder.thread_id) : undefined;

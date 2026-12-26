@@ -8,6 +8,7 @@ import { createNotifyStore } from "./store.ts";
 function setup(at = "2026-12-26T12:00:00Z") {
   let time = new Date(at);
   let down = false;
+  let slow = 0;
   const calls: { method: string; url: string; body: Record<string, unknown> | null }[] = [];
   const store = createNotifyStore(new DatabaseSync(":memory:"));
   const ntfy = createNtfy({
@@ -15,13 +16,15 @@ function setup(at = "2026-12-26T12:00:00Z") {
     gapMs: 0,
     fetch: (async (url: string, init: RequestInit) => {
       if (down) throw new TypeError("fetch failed");
+      if (slow) await new Promise((done) => setTimeout(done, slow));
+      if (String(url).endsWith("/v1/health")) return new Response("{}");
       calls.push({ method: init.method!, url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });
       return new Response("{}");
     }) as unknown as typeof fetch,
   });
   const center = createNotifyCenter({ store, ntfy, now: () => time, timeZone: () => "UTC" });
   store.patch({ on: true });
-  return { center, store, calls, go: (iso: string) => (time = new Date(iso)), offline: (value: boolean) => (down = value) };
+  return { center, store, calls, go: (iso: string) => (time = new Date(iso)), offline: (value: boolean) => (down = value), slowly: (ms: number) => (slow = ms), said: () => calls.filter((call) => call.method === "POST").map((call) => String(call.body!.message)) };
 }
 const down = { kind: "service", key: "service:jellyfin", agent: "amethyst", text: "Jellyfin's down." } as const;
 const up = { kind: "service", agent: "amethyst", text: "Jellyfin's back.", quietly: true } as const;
@@ -81,7 +84,7 @@ describe("notification center", () => {
     expect(t.center.view().lastError).toBe("Couldn't reach ntfy.");
     t.offline(false);
     await t.center.flush();
-    expect(t.calls).toHaveLength(1);
+    expect(t.said()).toHaveLength(1);
     expect(t.center.view().lastError).toBeNull();
   });
 
@@ -103,6 +106,9 @@ describe("notification center", () => {
     await t.center.post({ kind: "lifeos", key: "l1", agent: "sonora", text: "The event ends tonight." });
     expect(t.calls).toHaveLength(0);
     expect(t.center.takeSummary().map((row) => row.text)).toEqual(["The event ends tonight."]);
+    // Not told yet: a summary that never went out leaves it for the next one.
+    expect(t.center.takeSummary()).toHaveLength(1);
+    await t.center.post({ kind: "summary", key: "summary:1", agent: "nef", text: "The event ends tonight." });
     expect(t.center.takeSummary()).toHaveLength(0);
   });
 });
@@ -154,6 +160,97 @@ describe("what waits at ntfy", () => {
     t.store.patch({ kinds: { summary: "summary" } });
     await t.center.post({ kind: "summary", key: "s", agent: "nef", text: "Two things today." });
     expect(t.calls[0]!.body!.priority).toBe(2);
+  });
+});
+
+describe("what waited", () => {
+  it("isn't said once it's over: the homelab is looked at again first", async () => {
+    const t = setup();
+    t.center.looks();
+    t.offline(true);
+    await t.center.post(down);
+    t.offline(false);
+    t.go("2026-12-26T12:04:00Z");
+    // ntfy answers again, but nobody has looked since.
+    t.center.looked(new Date("2026-12-26T12:03:30Z"));
+    await t.center.flush();
+    expect(t.said()).toEqual([]);
+    await t.center.settle(down.key, up);
+    t.center.looked(new Date("2026-12-26T12:04:30Z"));
+    t.go("2026-12-26T12:04:40Z");
+    await t.center.flush();
+    expect(t.said()).toEqual([]);
+  });
+
+  it("is said after a fresh look that still finds it", async () => {
+    const t = setup("2026-12-26T23:30:00Z");
+    t.center.looks();
+    t.store.patch({ quiet: { on: true } });
+    await t.center.post(down);
+    t.go("2026-12-27T09:00:00Z");
+    await t.center.flush();
+    expect(t.said()).toEqual([]);
+    t.center.looked(new Date("2026-12-27T09:00:10Z"));
+    t.go("2026-12-27T09:00:15Z");
+    await t.center.flush();
+    expect(t.said()).toEqual(["Jellyfin's down."]);
+  });
+
+  it("goes when its kind, or everything, is turned off", async () => {
+    const t = setup("2026-12-26T23:30:00Z");
+    t.store.patch({ quiet: { on: true } });
+    await t.center.post(down);
+    t.store.patch({ on: false });
+    await t.center.sweep();
+    t.store.patch({ on: true });
+    t.go("2026-12-30T09:00:00Z");
+    await t.center.flush();
+    expect(t.said()).toEqual([]);
+  });
+
+  it("is retried for an hour from its first try, not from when it began", async () => {
+    const t = setup("2026-12-26T23:30:00Z");
+    t.store.patch({ quiet: { on: true } });
+    await t.center.post(down);
+    t.go("2026-12-27T07:00:00Z");
+    t.offline(true);
+    await t.center.flush();
+    t.offline(false);
+    t.go("2026-12-27T07:01:00Z");
+    await t.center.flush();
+    expect(t.said()).toEqual(["Jellyfin's down."]);
+  });
+
+  it("isn't sent twice when a tick lands while it's going out", async () => {
+    const t = setup();
+    t.slowly(30);
+    await Promise.all([t.center.post(down), t.center.flush()]);
+    await t.center.flush();
+    expect(t.said()).toHaveLength(1);
+  });
+});
+
+describe("a flapping service", () => {
+  it("is told four times in six hours, then left alone, and leaves room for the rest", async () => {
+    const t = setup();
+    for (let round = 0; round < 60; round += 1) {
+      t.go(new Date(Date.parse("2026-12-26T12:00:00Z") + round * 300_000).toISOString());
+      await t.center.post(down);
+      await t.center.settle(down.key, up);
+    }
+    expect(t.said()).toHaveLength(7);
+    expect(t.said().at(-1)).toMatch(/keeps coming and going/);
+    await t.center.post({ ...down, key: "service:nas", text: "The NAS is down." });
+    expect(t.said().at(-1)).toBe("The NAS is down.");
+  });
+
+  it("stops ordinary alerts before the day's ntfy limit, but never the summary or the Mac's watch", async () => {
+    const t = setup();
+    for (let n = 0; n < 230; n += 1) await t.center.post({ kind: "device", key: `device:${n}`, agent: "nef", text: String(n) });
+    expect(t.calls).toHaveLength(150);
+    await t.center.post({ kind: "summary", key: "summary:1", agent: "nef", text: "Your day." });
+    expect(await t.center.schedule("mac", new Date("2026-12-26T12:30:00Z"), { kind: "mac", agent: "nef", text: "Gone." })).toBe(true);
+    expect(t.calls).toHaveLength(152);
   });
 });
 

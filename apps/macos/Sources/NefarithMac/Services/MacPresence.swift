@@ -14,6 +14,8 @@ final class MacPresence {
     /// The whole Mac, not just its screen.
     private var macAsleep = false
     private var sayingAwake: Task<Void, Never>?
+    /// One at a time, so a lock and an unlock can't land in the wrong order.
+    private var sayingPresence: Task<Void, Never>?
 
     init(model: AppModel) { self.model = model }
 
@@ -60,6 +62,7 @@ final class MacPresence {
     /// The hub's event stream connected (it also reconnects while macOS wakes for a moment by itself: not awake).
     func hubConnected() {
         if !macAsleep { sayAwake() }
+        sayPresence()
     }
 
     private func sayAwake() {
@@ -76,7 +79,19 @@ final class MacPresence {
 
     private func update() {
         let away = locked || asleep
-        if model.screenAway != away { model.screenAway = away }
+        guard model.screenAway != away else { return }
+        model.screenAway = away
+        sayPresence()
+    }
+
+    /// Lost, it's said again at the next change or when the event stream connects.
+    private func sayPresence() {
+        let request = HubPower.presenceRequest(away: model.screenAway)
+        let before = sayingPresence
+        sayingPresence = Task {
+            await before?.value
+            _ = try? await URLSession.shared.data(for: request)
+        }
     }
 
     private func updatePower() {

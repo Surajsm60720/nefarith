@@ -52,7 +52,7 @@ export function dayNotices(deps: NotifyDeps, beforeSummary: () => Promise<void>)
   /** What's wrong at home now, in the words it was told with, or that something was and isn't anymore. */
   function homelabWords(): { text: string; keys: Set<string> } {
     const at = now().getTime();
-    const rows = db.notify.since(new Date(at - TROUBLE_FRESH_MS).toISOString()).filter((row) => HOMELAB.includes(row.kind) && !row.key.includes(":after:"));
+    const rows = db.notify.since(new Date(at - TROUBLE_FRESH_MS).toISOString()).filter((row) => HOMELAB.includes(row.kind) && center.wants(row.kind) && !row.key.includes(":after:"));
     const wrong = rows.filter((row) => !row.settled);
     const keys = new Set(wrong.map((row) => row.key));
     if (wrong.length) {
@@ -76,7 +76,7 @@ export function dayNotices(deps: NotifyDeps, beforeSummary: () => Promise<void>)
     }
     waitingSince ??= now().getTime();
     const [events, weather] = await Promise.all([readDay(deps), forecast({ when: "today" })]);
-    if ((events.down || (!weather.ok && weather.down)) && now().getTime() - waitingSince < PATIENCE_MS) return;
+    if ((!center.lookIsFresh() || events.down || (!weather.ok && weather.down)) && now().getTime() - waitingSince < PATIENCE_MS) return;
     waitingSince = null;
     await beforeSummary();
     db.notify.set("summary-day", day);

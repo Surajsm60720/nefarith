@@ -72,7 +72,7 @@ async function setup() {
         return typeof read === "function" ? read(params) : (read ?? { ok: false, down: false, error: "not set up" });
       },
     };
-    const deps = { app, center, now, db: { notify: store, connectors }, events: { sendNative: () => hub.macApp } } as unknown as NotifyDeps;
+    const deps = { app, center, now, db: { notify: store, connectors }, events: { sendNative: () => hub.macApp }, atMac: { is: false } } as unknown as NotifyDeps;
     const sources = new Map(homelabSources(deps).map((source) => [source.id, source]));
     await app.ready();
     closers.push(() => app.close());

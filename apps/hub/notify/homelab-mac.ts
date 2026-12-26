@@ -80,6 +80,7 @@ export function macWatch(deps: NotifyDeps, wake: WakeClock) {
     if (!parsed.success) return reply.code(400).send({ error: "state (sleeping or awake) required" });
     if (parsed.data.state === "sleeping") {
       asleep = true;
+      deps.atMac.is = false;
       return { ok: true, cleared: await disarm() };
     }
     // The app also says so each time it connects, in case the word at waking was lost.
@@ -91,8 +92,17 @@ export function macWatch(deps: NotifyDeps, wake: WakeClock) {
     return { ok: true };
   });
 
+  // The screen locked, slept or came back: whether a reminder said at the Mac would be heard.
+  app.post("/api/mac/notifications/presence", { onRequest: onlyTheMac }, async (request, reply) => {
+    const parsed = z.object({ away: z.boolean() }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "away (true or false) required" });
+    deps.atMac.is = !parsed.data.away;
+    return { ok: true };
+  });
+
   app.addHook("onClose", async () => {
     closed = true;
+    center.hurry();
     clearInterval(timer);
     let limit: NodeJS.Timeout | undefined;
     await Promise.race([disarm().catch(() => false), new Promise((resolve) => (limit = setTimeout(resolve, CLOSE_MS)))]);

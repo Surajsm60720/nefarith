@@ -12,6 +12,7 @@ export function homelabSources(deps: NotifyDeps): Source[] {
   // Not a source: it must also run while notifications are off, to take back what waits at ntfy.
   macWatch(deps, wake);
   const reads = createReads(deps);
+  deps.center.looks();
   const services = serviceWatch(deps, wake);
   const alerts = alertWatch(deps);
   return [
@@ -22,10 +23,13 @@ export function homelabSources(deps: NotifyDeps): Source[] {
       kinds: ["service", "monitor", "alert"],
       run: async () => {
         wake.mark();
+        const began = deps.now();
         const [uptimekuma, prometheus, grafana] = await Promise.all([reads.look("uptimekuma", "status"), reads.look("prometheus", "alerts"), reads.look("grafana", "alerts")]);
         const looks = { uptimekuma, prometheus, grafana };
         await services(looks);
         await alerts(looks);
+        // Just woken with no network, a round that heard nothing says nothing.
+        if (wake.settled() || Object.values(looks).every((look) => look.state === "ok" || look.state === "off")) deps.center.looked(began);
       },
     },
     { id: "disk", everyMs: 10 * 60_000, kinds: ["disk"], run: diskWatch(deps) },

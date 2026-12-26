@@ -73,7 +73,7 @@ export function phoneNotices(deps: NotifyDeps) {
     async paired(device: Pick<Device, "id" | "name" | "platform">): Promise<void> {
       const what = device.platform === "ios" ? "A new iPhone" : "A new browser";
       const name = plainText(device.name, 40).replace(/[“”"]/g, "'");
-      const text = `${what} can talk to me now${name ? `: “${name}”` : ""}. If that wasn't you, unlink it in Settings.`;
+      const text = `${what} can talk to me now${name ? `: “${name}”` : ""}. If that wasn't you, unlink it in the Mac app, under Settings › iPhone.`;
       await postUntil(deps, { kind: "device", key: `device:${device.id}`, agent: "nef", text, open: "notifications" }, now().getTime() + 2 * DAY);
     },
   };

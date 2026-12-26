@@ -95,7 +95,7 @@ describe("notifications in the hub", () => {
     const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
     phone = (await app.inject({ method: "POST", url: "/api/pair", payload: { secret, name: "Test phone", platform: "ios" } })).json() as typeof phone;
     await until(() => pushed.length === 1);
-    expect(pushed[0]).toMatchObject({ message: "A new iPhone can talk to me now: “Test phone”. If that wasn't you, unlink it in Settings.", click: "nefarith://notifications" });
+    expect(pushed[0]).toMatchObject({ message: "A new iPhone can talk to me now: “Test phone”. If that wasn't you, unlink it in the Mac app, under Settings › iPhone.", click: "nefarith://notifications" });
   });
 
   it("finishes the turn after the phone hangs up, and says the answer is ready", async () => {

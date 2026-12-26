@@ -6,7 +6,7 @@ import { phoneNotices } from "./personal-phone.ts";
 import { reminderNotices } from "./personal-reminders.ts";
 import { episodeSource, lifeosCheck } from "./personal-watch.ts";
 import { expire, MINUTE } from "./personal-words.ts";
-import { KIND_IDS, type NotifyDeps, type Source } from "./types.ts";
+import type { NotifyDeps, Source } from "./types.ts";
 
 /** Reminders the phone doesn't have, her answers and questions, new devices, the day, episodes and LifeOS. */
 export function personalNotifications(deps: NotifyDeps) {
@@ -18,7 +18,6 @@ export function personalNotifications(deps: NotifyDeps) {
     void (async () => work())().catch((error) => deps.app.log.error(error, `notifications: ${what} failed`));
   };
   const sources: Source[] = [
-    { id: "expire", everyMs: MINUTE, kinds: KIND_IDS, run: () => expire(deps) },
     ...reminders.sources,
     ...phone.sources,
     ...dayNotices(deps, lifeos),
@@ -28,6 +27,7 @@ export function personalNotifications(deps: NotifyDeps) {
   ];
   return {
     sources,
+    expire: () => expire(deps),
     hooks: {
       reminderFired: (event: ReminderEvent) => quietly("reminder", () => reminders.fired(event)),
       turnEnded: (turn: { deviceId: string | null; threadId: string; cancelled: boolean }) => quietly("turn", () => phone.turnEnded(turn)),

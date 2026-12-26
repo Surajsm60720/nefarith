@@ -43,7 +43,7 @@ describe("the dead man's switch over time", () => {
     store.patch({ on: true });
     const center = createNotifyCenter({ store, ntfy, now, timeZone: () => "UTC" });
     const app = Fastify();
-    macWatch({ app, center, now, db: { notify: store }, events: { sendNative: () => hub.macApp } } as unknown as NotifyDeps, createWakeClock(now));
+    macWatch({ app, center, now, db: { notify: store }, events: { sendNative: () => hub.macApp }, atMac: { is: false } } as unknown as NotifyDeps, createWakeClock(now));
     const power = (state: string) => app.inject({ method: "POST", url: "/api/mac/notifications/power", payload: { state }, headers: { "x-nef-client": "macos" } });
     return { app, hub, calls, store, center, power, count: (method: string) => calls.filter((call) => call.method === method).length };
   }

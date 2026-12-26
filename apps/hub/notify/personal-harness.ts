@@ -50,6 +50,7 @@ export function personal(at: string) {
   const usage: Parameters<LogUsage>[0][] = [];
   const words: { reply: (text: string) => string; asked: { system: string; text: string }[] } = { reply: () => `{"id":null}`, asked: [] };
   const broadcasts: [string, unknown][] = [];
+  const atMac = { is: true };
   const events = {
     hasStream: (id: string | null) => streams.has(id ?? MAC),
     leftAt: (id: string) => left.get(id) ?? null,
@@ -79,7 +80,7 @@ export function personal(at: string) {
     };
     const speaker = createSpeaker({ now: () => time.getTime(), linked: (id) => db.devices.linked(id), streaming: (id) => streams.has(id) });
     const center = createNotifyCenter({ store: db.notify, ntfy, now, timeZone });
-    const deps: NotifyDeps = { app, db, center, events, speaker, agents, now, timeZone, words: talk, model: () => "claude-haiku-5-5", logUsage: (entry) => (usage.push(entry), entry as never) };
+    const deps: NotifyDeps = { app, db, center, events, speaker, atMac, agents, now, timeZone, words: talk, model: () => "claude-haiku-5-5", logUsage: (entry) => (usage.push(entry), entry as never) };
     return { center, speaker, ...personalNotifications(deps) };
   }
   let built = build();
@@ -99,6 +100,7 @@ export function personal(at: string) {
       return built.hooks;
     },
     calls,
+    atMac,
     errors,
     answers,
     usage,
@@ -110,6 +112,7 @@ export function personal(at: string) {
     offline: (value: boolean) => (offline = value),
     /** One round of a source, if the owner wants any of its kinds, as the hub's tick does. */
     async run(id: string) {
+      if (id === "expire") return built.expire();
       const source = built.sources.find((one) => one.id === id)!;
       if (source.kinds.some(built.center.wants)) await source.run();
     },

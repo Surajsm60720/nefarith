@@ -66,6 +66,19 @@ describe("reminders", () => {
     expect(t.cancels()).toHaveLength(3);
   });
 
+  it("keeps it on the phone when the Mac app is open but its screen is locked", async () => {
+    const t = personal("2026-12-26T17:00");
+    t.open();
+    t.atMac.is = false;
+    add(t, "call mum", "2026-12-26T18:00");
+    await t.run("reminders");
+    t.go("2026-12-26T17:59");
+    t.later(20);
+    await t.run("reminders");
+    expect(t.said()).toHaveLength(1);
+    expect(t.cancels()).toEqual([]);
+  });
+
   it("lets the Mac say it when the owner is there, but not from the start", async () => {
     const t = personal("2026-12-26T17:00");
     t.open();
@@ -241,7 +254,7 @@ describe("her answers and questions after the phone left", () => {
     const { device } = t.db.devices.create({ name: "Sur\u202Eaj's\nphone “x” with a very very very long name indeed", platform: "ios", now: t.now() });
     t.hooks.devicePaired(device);
     await t.settle();
-    expect(t.said()).toEqual(["A new iPhone can talk to me now: “Sur aj's phone 'x' with a very very ver…”. If that wasn't you, unlink it in Settings."]);
+    expect(t.said()).toEqual(["A new iPhone can talk to me now: “Sur aj's phone 'x' with a very very ver…”. If that wasn't you, unlink it in the Mac app, under Settings › iPhone."]);
     expect(t.calls[0]!.body!.click).toBe("nefarith://notifications");
   });
 });
