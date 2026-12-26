@@ -4,6 +4,7 @@ import type { Db } from "../db.ts";
 import type { Translate } from "../anthropic.ts";
 import type { EventStream } from "../sse.ts";
 import type { Speaker } from "../speaker.ts";
+import type { LogUsage } from "../usage.ts";
 import type { NotifyCenter } from "./center.ts";
 
 /** How a kind arrives: with a sound, without one, inside the morning summary, or not at all. */
@@ -61,4 +62,6 @@ export type NotifyDeps = {
   /** The short model call (the fast model); absent in most tests. */
   words?: Translate;
   model: () => string;
+  /** The usage log, for a source that calls the model. */
+  logUsage?: LogUsage;
 };

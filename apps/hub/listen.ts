@@ -212,6 +212,8 @@ type ListenDeps = {
   takeThread?: TakeThread;
   /** Words were heard and a turn starts (turn-limit.ts counts it; silence and noise don't). */
   onTurnStart?: () => void;
+  /** The turn's replies are saved (or it was called off, `cancelled`), whether or not the asker is still connected. */
+  onTurnEnd?: (turn: { deviceId: string | null; threadId: string; cancelled: boolean }) => void;
 };
 
 /**
@@ -273,6 +275,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]), voiceTrigger(request.headers["x-nef-trigger"]), {
           cancel: taken.release.signal,
           interrupted: taken.interrupted,
+          onEnd: () => deps.onTurnEnd?.({ deviceId: request.device?.id ?? null, threadId: thread.id, cancelled: taken.release.signal.aborted }),
         });
       } finally {
         taken.release();
@@ -289,7 +292,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
     windowControl?: boolean,
     reportsResults = false,
     trigger: LookTrigger = "handsfree",
-    extra: { cancel?: AbortSignal; interrupted?: string } = {},
+    extra: { cancel?: AbortSignal; interrupted?: string; onEnd?: () => void } = {},
   ) {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
@@ -376,6 +379,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         reportsResults,
         emit: sse.emit,
       });
+      extra.onEnd?.();
     } finally {
       sse.end();
     }

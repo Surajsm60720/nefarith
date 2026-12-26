@@ -106,6 +106,56 @@ describe("notification center", () => {
   });
 });
 
+describe("what waits at ntfy", () => {
+  const notice = { kind: "reminder", agent: "nef", text: "Call mum." } as const;
+  const at = new Date("2026-12-26T18:00:00Z");
+
+  it("leaves nothing old behind when it's moved out of reach or to a kind that isn't pushed", async () => {
+    const t = setup();
+    await t.center.schedule("r", at, notice);
+    expect(await t.center.schedule("r", new Date("2027-02-01T18:00:00Z"), notice)).toBe(false);
+    expect(t.calls.map((call) => call.method)).toEqual(["POST", "DELETE"]);
+    await t.center.schedule("r", at, notice);
+    t.store.patch({ kinds: { reminder: "summary" } });
+    expect(await t.center.schedule("r", at, notice)).toBe(false);
+    expect(t.calls.at(-1)!.method).toBe("DELETE");
+    expect(t.center.scheduledIds("")).toEqual([]);
+  });
+
+  it("isn't taken back in the last seconds before it's sent", async () => {
+    const t = setup();
+    await t.center.schedule("r", at, notice);
+    t.go("2026-12-26T17:59:55Z");
+    expect(await t.center.schedule("r", at, notice)).toBe(true);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("is taken back when everything goes off, or from an old topic, and tried again when ntfy is away", async () => {
+    const t = setup();
+    await t.center.schedule("r", at, notice);
+    const old = t.store.config().topic;
+    t.offline(true);
+    await t.center.renewTopic();
+    expect(t.center.scheduledAt("r")).toEqual(at);
+    t.offline(false);
+    await t.center.sweep();
+    expect(t.calls.at(-1)).toMatchObject({ method: "DELETE", url: `https://ntfy.sh/${old}/r` });
+    await t.center.schedule("r", at, notice);
+    await t.center.sweep();
+    expect(t.calls).toHaveLength(3);
+    t.store.patch({ on: false });
+    await t.center.sweep();
+    expect(t.calls).toHaveLength(4);
+  });
+
+  it("lets the summary itself through when it's set to come in the summary", async () => {
+    const t = setup();
+    t.store.patch({ kinds: { summary: "summary" } });
+    await t.center.post({ kind: "summary", key: "s", agent: "nef", text: "Two things today." });
+    expect(t.calls[0]!.body!.priority).toBe(2);
+  });
+});
+
 describe("quiet hours", () => {
   const quiet = { on: true, from: "23:00", to: "07:00", reminders: true };
   it("crosses midnight on the owner's clock", () => {

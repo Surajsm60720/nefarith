@@ -351,6 +351,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const transcriber = deps.transcriber ?? createTranscriber(cfg);
   registerListenRoute(app, {
     onTurnStart: () => turnLimits.turnStarted(),
+    onTurnEnd: (turn) => notifications.turnEnded(turn),
     db,
     runTurn,
     turnLock,
@@ -759,7 +760,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // ---- Reminders: the scheduler fires them into their chat and onto the push channel. ----
 
   // The Mac app's last event stream closed (it quit, or lost the hub): camera mode can't be on without it.
-  const events = createEventStream({ onNativeGone: () => cameraMode.stop("mac_gone") });
+  const events = createEventStream({ onNativeGone: () => cameraMode.stop("mac_gone"), now: deps.now });
   cameraMode.onChange((view) => events.broadcast("camera_mode", view));
   // The local voice server stopped answering, or came back: the stage says so (voice-watch.ts).
   const voiceStatus = createVoiceStatus({
@@ -775,6 +776,20 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const timeZone = () => deps.timeZone ?? ownerTimeZone();
   // One speaker at a time: the device used last plays her voice and says reminders (speaker.ts).
   const speakerRoutes = registerSpeakerRoutes(app, { devices: db.devices, events, now });
+  // Before the scheduler: its first tick may already fire some.
+  const notifications = registerNotifications({
+    app,
+    db,
+    events,
+    speaker: speakerRoutes.speaker,
+    agents,
+    now,
+    timeZone,
+    words: deps.reminderWords,
+    model: () => anthropic.modelFor?.() ?? cfg.modelFast,
+    logUsage,
+    ...deps.notify,
+  });
   const stopReminders = startReminderScheduler({
     db,
     now,
@@ -798,23 +813,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         detail: `reminder fired${data.late ? " late" : ""}: ${data.text}`,
         meta: JSON.stringify({ reminderId: data.id, dueAt: data.dueAt, late: data.late, listeners: events.size() }),
       });
+      notifications.reminderFired(data);
     },
     onError: (error) => app.log.error(error, "reminder tick failed"),
     compose: deps.reminderWords
       ? createReminderComposer({ call: deps.reminderWords, agents, model: () => anthropic.modelFor?.() ?? cfg.modelFast, logUsage })
       : undefined,
-  });
-  const notifications = registerNotifications({
-    app,
-    db,
-    events,
-    speaker: speakerRoutes.speaker,
-    agents,
-    now,
-    timeZone,
-    words: deps.reminderWords,
-    model: () => anthropic.modelFor?.() ?? cfg.modelFast,
-    ...deps.notify,
   });
   // How many memories wait for the owner's OK, pushed as a `memories` event when it changes (the
   // Mac's menu bar badge). Proposals arrive with turns and leave by accept, reject, edit or delete,
@@ -905,6 +909,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now,
     tailscaleName: deps.network?.tailscaleName,
     interfaces: deps.network?.interfaces,
+    onPaired: (device) => notifications.devicePaired(device),
     onRemoved: (id) => {
       speakerRoutes.removed(id);
       // What that phone added stops with its token: connectors from a file and MCP servers go off, and
@@ -1066,6 +1071,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         reportsResults: reportsResultsFrom(request.headers["x-nef-results"]),
         emit: sse.emit,
       });
+      notifications.turnEnded({ deviceId: request.device?.id ?? null, threadId: thread.id, cancelled: release.signal.aborted });
     } finally {
       release();
       sse.end();

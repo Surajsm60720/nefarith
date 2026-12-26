@@ -45,6 +45,9 @@ const LOOK_MS = 30_000;
 const CHANGES_SHOWN = 5;
 const CHANGES_DAYS = 7;
 const DAY_MS = 86_400_000;
+/** On each `events` and `ongoing` row: what it was made from (exact times), for the hub's notifications (notify/), never in the JSON she reads. */
+export const FROM_SNAPSHOT = Symbol("fromSnapshot");
+const madeFrom = <T extends object>(row: T, source: LifeEvent | Snapshot["ongoing"][number]): T => Object.defineProperty(row, FROM_SNAPSHOT, { value: source, enumerable: false });
 /** Beside every list of refs: they're for her calls, never her words (8 Dec: she read two UUIDs aloud). */
 const REF_NOTE = "Refs are only for edit_event. Never say, spell out or list them; name events by title and day.";
 
@@ -319,7 +322,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     matches.sort((a, b) => Number(before(a)) - Number(before(b)) || a.startMs - b.startMs || a.title.localeCompare(b.title));
     const { head, tail } = await frame(folder, snapshot);
     const range = fromDay || params.to ? { from: fromDay ?? "the start", to: params.to ?? "on" } : {};
-    const rows = matches.map((event) => ({ ...eventRow(snapshot, event), ...(before(event) ? { alreadyRunning: true } : {}) }));
+    const rows = matches.map((event) => madeFrom({ ...eventRow(snapshot, event), ...(before(event) ? { alreadyRunning: true } : {}) }, event));
     return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", rows, { ...(matches.length ? { refNote: REF_NOTE } : {}), ...tail });
   }
 
@@ -363,13 +366,13 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const rows = snapshot.ongoing
       .filter((row) => (!Number.isFinite(row.endMs) || row.endMs > now()) && (!game || row.game === game))
       .sort((a, b) => (Number.isFinite(a.endMs) ? a.endMs : Infinity) - (Number.isFinite(b.endMs) ? b.endMs : Infinity))
-      .map((row) => ({
+      .map((row) => madeFrom({
         title: row.title,
         ...(row.game && !game ? { game: row.game } : {}),
         ...(row.eventType ? { eventType: row.eventType } : {}),
         ...(Number.isFinite(row.endMs) ? { lastDay: dayWords(dayOf(row.endMs - 1, tz())) } : {}),
         ...(row.daysLeft !== null ? { daysLeft: row.daysLeft } : {}),
-      }));
+      }, row));
     // Without a game, how many each game has: the whole list may not fit, but the counts always do.
     const byGame: Record<string, number> = {};
     if (!game) for (const row of snapshot.ongoing) if (!Number.isFinite(row.endMs) || row.endMs > now()) byGame[row.game ?? "Other"] = (byGame[row.game ?? "Other"] ?? 0) + 1;

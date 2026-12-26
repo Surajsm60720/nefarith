@@ -69,10 +69,16 @@ export function createNotifyStore(db: DatabaseSync) {
     /** A source's own memory across restarts (what it last saw). */
     get,
     set,
+    keys: (prefix: string): string[] => (db.prepare(`SELECT key FROM notify_meta WHERE substr(key, 1, ?) = ? ORDER BY key`).all(prefix.length, prefix) as { key: string }[]).map((found) => found.key),
+    /** How many times the owner turned this kind on: a source that gave up starts again when it goes up. */
+    timesOn: (kind: Kind): number => get<number>(`times-on:${kind}`) ?? 0,
     config,
     patch(patch: NotifyPatch): NotifyConfig {
       const was = config();
       set("config", { ...was, ...patch, kinds: { ...was.kinds, ...patch.kinds }, quiet: { ...was.quiet, ...patch.quiet } });
+      for (const [kind, level] of Object.entries(patch.kinds ?? {})) {
+        if (was.kinds[kind as Kind] === "off" && level !== "off") set(`times-on:${kind}`, (get<number>(`times-on:${kind}`) ?? 0) + 1);
+      }
       return config();
     },
     /** A fresh topic: whoever had the old one hears nothing more. */
@@ -95,6 +101,8 @@ export function createNotifyStore(db: DatabaseSync) {
     mark(key: string, state: NoticeState, at: string | null = null): void {
       db.prepare(`UPDATE notices SET state = ?, sent_at = COALESCE(?, sent_at) WHERE key = ? AND settled = 0`).run(state, at, key);
     },
+    /** Everything that started since then, over or not, oldest first. */
+    since: (iso: string): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE created_at >= ? ORDER BY id`).all(iso).map(row),
     /** Unsettled ones in a state, oldest first. */
     waiting: (state: NoticeState): NoticeRow[] => db.prepare(`SELECT * FROM notices WHERE state = ? AND settled = 0 ORDER BY id`).all(state).map(row),
     settle(key: string): void {

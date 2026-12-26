@@ -35,12 +35,15 @@ export function lazySse(reply: FastifyReply) {
  * once, get `: ping` every `pingMs` so proxies and sleep don't drop them, and
  * receive every broadcast event.
  */
-export function createEventStream(args: { pingMs?: number; onNativeGone?: () => void } = {}) {
+export function createEventStream(args: { pingMs?: number; onNativeGone?: () => void; now?: () => Date } = {}) {
   const clients = new Set<FastifyReply>();
   /** Streams opened by the Mac app (`x-nef-client: macos`, no Origin): the only ones sent Mac requests. */
   const native = new Set<FastifyReply>();
   /** Which linked device (devices.ts) opened each stream, so unlinking it can end them. */
   const deviceOf = new Map<FastifyReply, string>();
+  /** When each linked device's last stream closed, for "has the phone left?" (notify/personal-phone.ts). */
+  const left = new Map<string, number>();
+  const nowMs = () => (args.now?.() ?? new Date()).getTime();
   let ping: NodeJS.Timeout | null = null;
   const stopPing = () => {
     if (ping && !clients.size) {
@@ -64,7 +67,9 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
       reply.raw.on("close", () => {
         clients.delete(reply);
         const wasNative = native.delete(reply);
+        const device = deviceOf.get(reply);
         deviceOf.delete(reply);
+        if (device && ![...deviceOf.values()].includes(device)) left.set(device, nowMs());
         stopPing();
         // The Mac app's last stream: it quit or lost the hub (camera mode ends, app.ts).
         if (wasNative && !native.size) args.onNativeGone?.();
@@ -96,6 +101,8 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
       }
       return false;
     },
+    /** When this linked device's last stream closed (ms), or null when it has had none since the hub started. */
+    leftAt: (deviceId: string): number | null => left.get(deviceId) ?? null,
     /** Only to the Mac app's streams (hub → Mac requests, mac-requests.ts). False when none is open. */
     sendNative(event: string, data: unknown): boolean {
       let sent = false;

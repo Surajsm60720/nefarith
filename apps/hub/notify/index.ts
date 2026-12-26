@@ -1,7 +1,7 @@
 import { createNotifyCenter } from "./center.ts";
 import { homelabSources } from "./homelab.ts";
 import { createNtfy, type Ntfy } from "./ntfy.ts";
-import { personalSources } from "./personal.ts";
+import { personalNotifications } from "./personal.ts";
 import { notifyPatch } from "./store.ts";
 import type { NotifyDeps, Source } from "./types.ts";
 
@@ -40,10 +40,19 @@ export function registerNotifications(deps: Omit<NotifyDeps, "center"> & { ntfy?
   });
   app.post("/api/notifications/topic", async () => center.renewTopic());
 
-  const sources: Source[] = [...homelabSources(all), ...personalSources(all)];
+  const personal = personalNotifications(all);
+  const sources: Source[] = [...homelabSources(all), ...personal.sources];
   const dueAt = new Map<string, number>();
   const running = new Set<string>();
+  let sweeping = false;
+  const sweep = async () => {
+    if (sweeping) return;
+    sweeping = true;
+    await center.sweep().finally(() => (sweeping = false));
+  };
   const tick = async () => {
+    // Off too: what was scheduled ahead would still arrive.
+    void sweep().catch((error) => app.log.error(error, "notifications: sweep failed"));
     if (!db.notify.config().on) return;
     void center.flush().catch((error) => app.log.error(error, "notifications: flush failed"));
     for (const source of sources) {
@@ -61,5 +70,5 @@ export function registerNotifications(deps: Omit<NotifyDeps, "center"> & { ntfy?
   const timer = deps.tickMs === 0 ? null : setInterval(() => void tick(), deps.tickMs ?? TICK_MS);
   timer?.unref();
   app.addHook("onClose", async () => void (timer && clearInterval(timer)));
-  return { center, tick };
+  return { center, tick, ...personal.hooks };
 }

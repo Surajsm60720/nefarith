@@ -196,6 +196,8 @@ type DeviceRouteDeps = {
   pairLimit?: number;
   /** A device was unlinked (after its streams closed): the speaker falls back (speaker-routes.ts). */
   onRemoved?: (deviceId: string) => void;
+  /** A new phone or browser was linked. */
+  onPaired?: (device: Device) => void;
 };
 
 export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps) {
@@ -273,6 +275,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     const name = parsed.data.name ?? (platform === "ios" ? "iPhone" : "Browser");
     const { device, token } = devices.create({ name, platform, address: requestAddress(request), now: now() });
     changed(device.id, "paired");
+    deps.onPaired?.(device);
     reply.header("cache-control", "no-store");
     if (platform === "web") reply.header("set-cookie", deviceCookie(token));
     return { token, deviceId: device.id, hub: devices.hub() };

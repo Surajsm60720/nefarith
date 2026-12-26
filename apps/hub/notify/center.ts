@@ -18,8 +18,9 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
   const { store, ntfy, now } = deps;
   let lastError: string | null = null;
   let flushing: Promise<void> | null = null;
-  /** ntfy schedules set by this process: id → what and when, so the same one isn't sent twice. */
-  const scheduled = new Map<string, string>();
+  /** What waits at ntfy, kept across restarts: `same` says exactly what was sent, so it isn't sent twice. */
+  type Waiting = { topic: string; at: string; kind?: Kind; same?: string };
+  const SCHEDULED = "scheduled:";
 
   const asPush = (row: Pick<NoticeRow, "agent" | "text" | "open" | "ring">): Push => ({ agent: row.agent, text: row.text, open: row.open ?? undefined, ring: row.ring });
   const failed = (error: unknown) => {
@@ -98,7 +99,8 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
       if (!center.wants(notice.kind)) return;
       const level = store.config().kinds[notice.kind];
       const held = quietFor(notice.kind);
-      const state = level === "summary" ? "summary" : "held";
+      // The summary itself can't wait for the summary: set to "summary", it comes without a sound.
+      const state = level === "summary" && notice.kind !== "summary" ? "summary" : "held";
       if (!store.add(notice, level === "ring" && !notice.quietly, state, now().toISOString())) return;
       if (state === "held" && !held) {
         const row = store.live(notice.key);
@@ -124,24 +126,30 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
     },
     /**
      * Has ntfy send this later, even if this Mac is asleep by then. The same `id` replaces it. Moved to the
-     * end of quiet hours when it would land in them. Returns false when it's off, too soon or too far.
+     * end of quiet hours when it would land in them. Returns false when it's off, only for the summary, too
+     * soon or too far; nothing older is left waiting under that id then.
      */
     async schedule(id: string, at: Date, notice: Omit<Notice, "key">): Promise<boolean> {
-      if (!center.wants(notice.kind)) {
+      const config = store.config();
+      if (!center.wants(notice.kind) || config.kinds[notice.kind] === "summary") {
         await center.unschedule(id);
         return false;
       }
-      const config = store.config();
       const due = quietFor(notice.kind, at) ? quietEnds(config.quiet, at, deps.timeZone()) : at;
       const ahead = due.getTime() - now().getTime();
-      if (ahead < MIN_AHEAD_MS || ahead > MAX_AHEAD_MS) return false;
       const push: Push = { agent: notice.agent, text: notice.text, open: notice.open, ring: config.kinds[notice.kind] === "ring" && !notice.quietly };
       const same = JSON.stringify([config.topic, due.getTime(), push]);
-      if (scheduled.get(id) === same) return true;
+      const known = store.get<Waiting>(SCHEDULED + id);
+      if (known?.same === same) return true;
+      if (ahead < MIN_AHEAD_MS || ahead > MAX_AHEAD_MS) {
+        await center.unschedule(id);
+        return false;
+      }
+      // A new topic: the old one's listener mustn't get it.
+      if (known && known.topic !== config.topic && !(await center.unschedule(id))) return false;
       try {
         await ntfy.send(config.topic, push, { id, at: due });
-        scheduled.set(id, same);
-        store.set(`scheduled:${id}`, { topic: config.topic, at: due.toISOString() });
+        store.set(SCHEDULED + id, { topic: config.topic, at: due.toISOString(), kind: notice.kind, same } satisfies Waiting);
         worked();
         return true;
       } catch (error) {
@@ -151,16 +159,39 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
     },
     /** Takes back a scheduled one. True when nothing is left waiting at ntfy. */
     async unschedule(id: string): Promise<boolean> {
-      const known = store.get<{ topic: string; at: string }>(`scheduled:${id}`);
+      const known = store.get<Waiting>(SCHEDULED + id);
       if (!known) return true;
       try {
         if (Date.parse(known.at) > now().getTime()) await ntfy.cancel(known.topic, id);
-        scheduled.delete(id);
-        store.set(`scheduled:${id}`, null);
+        // Replaced while the cancel was on its way: the new one stays known.
+        if (store.get<Waiting>(SCHEDULED + id)?.same === known.same) store.set(SCHEDULED + id, null);
         return true;
       } catch (error) {
         failed(error);
         return false;
+      }
+    },
+    /** When ntfy sends (or sent, within the last day) this one; null when nothing was scheduled under it. */
+    scheduledAt(id: string): Date | null {
+      const known = store.get<Waiting>(SCHEDULED + id);
+      return known ? new Date(known.at) : null;
+    },
+    scheduledIds: (prefix: string): string[] => store.keys(SCHEDULED + prefix).map((key) => key.slice(SCHEDULED.length)),
+    /**
+     * Takes back what must no longer arrive: notifications or the kind went off, or the topic is an old one.
+     * ntfy would deliver those whatever the hub thinks by then. Long delivered ones are forgotten.
+     */
+    async sweep(): Promise<void> {
+      const config = store.config();
+      for (const key of store.keys(SCHEDULED)) {
+        const known = store.get<Waiting>(key);
+        if (!known) continue;
+        const left = Date.parse(known.at) - now().getTime();
+        if (left < -86_400_000) store.set(key, null);
+        else if (left > 0 && (known.topic !== config.topic || (known.kind ? !center.wants(known.kind) : !config.on))) {
+          // ntfy can't be reached: the next sweep tries again.
+          if (!(await center.unschedule(key.slice(SCHEDULED.length)))) return;
+        }
       }
     },
     /** What waits for the morning summary, taken once. */
@@ -187,7 +218,7 @@ export function createNotifyCenter(deps: { store: NotifyStore; ntfy: Ntfy; now: 
     },
     async renewTopic() {
       store.renewTopic();
-      scheduled.clear();
+      await center.sweep();
       deps.onChange?.();
       return center.view();
     },
